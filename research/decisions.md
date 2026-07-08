@@ -17,3 +17,11 @@
 - **HMM regime ไม่อยู่ใน default feature registry** — ต้อง fit ใน train window ของแต่ละ fold เท่านั้น (จะเพิ่มตอน M4/M6 ใน walkforward)
 - **Mutation test** เป็นส่วนหนึ่งของ `build_features` โดย default (ปิดได้ด้วย --skip-lookahead-check)
 - ผล sanity run บน SPY 10Y (costs รวม 0.07%/side): momentum Sharpe 0.82 / mean_reversion 0.30 / breakout+vol_filter 0.77 — ตัวเลขระดับ believable ไม่มีอะไร "ดีเกินจริง" = สัญญาณว่า pipeline ไม่มี leak โต้งๆ
+
+## 2026-07-08 — M4 + M5 + M6
+
+- **HMM labeling ใช้ expanding-window predict** (state ณ t จาก Viterbi บนข้อมูลถึง t) — การ predict ทั้ง sequence คือ smoothing = แอบเห็นอนาคต; ยอมช้ากว่าเพื่อความถูกต้อง
+- **DSR ใช้ sr_var จาก train-sweep SRs ทุก (fold × combo)** และ n_trials = ขนาด grid — approximation ที่ conservative พอ
+- **backtrader replay ใช้ order_target_percent(95%)** กัน reject จาก slippage — vectorbt ใช้ 100% ทำให้ total return ต่าง ~scale แต่ Sharpe แทบไม่ต่าง (วัดแล้ว Δ0.025)
+- **ผล M5 cross-check (momentum/SPY)**: vectorbt 0.819 vs backtrader 0.794 → ACCEPTED ใต้เกณฑ์ 20%
+- **ผล M6**: regime กระจาย calm 50% / normal 38% / turbulent 12%; grid ชี้ชัด — trend strategies (momentum/breakout) Sharpe 1.5–1.9 ใน calm แต่ติดลบใน turbulent, mean_reversion/QQQ กลับบวก (0.98) ใน turbulent, vol_filter ช่วย momentum รอดใน turbulent (0.27 vs −0.09) = meta-model มีอะไรให้เรียนจริง

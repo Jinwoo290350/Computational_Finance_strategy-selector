@@ -46,7 +46,7 @@
 - López de Prado (2018), *AFML* — Ch. 14 (Backtest Statistics)
 - Internal: `/Users/frank/Vscode/QuantAgent_Myway/backtester.py` (slippage 0.03% + commission 0.02% ต่อข้าง)
 
-## 5. Overfitting / multiple testing — ⬜ (สำคัญที่สุด)
+## 5. Overfitting / multiple testing — ✅ (DSR ใน metrics.py, n_trials บันทึกทุก run — เช่น momentum/SPY OOS Sharpe 0.82 แต่ DSR 0.72 = ยังไม่ผ่านเกณฑ์ 0.95)
 
 **ปัญหา:** ลอง parameter 1,000 ชุด ย่อมมีชุดที่ Sharpe สวยโดยบังเอิญ — Sharpe ที่รายงานโดยไม่บอกจำนวนครั้งที่ลอง แทบไม่มีความหมาย
 
@@ -60,7 +60,7 @@
 - Bailey, Borwein, López de Prado, Zhu (2014). "Pseudo-Mathematics and Financial Charlatanism" — *Notices of the AMS*
 - Harvey & Liu (2015). "Backtesting". *Journal of Portfolio Management* — https://papers.ssrn.com/sol3/papers.cfm?abstract_id=2345489
 
-## 6. Walk-forward validation — ⬜
+## 6. Walk-forward validation — ✅ (walkforward.py: 6 folds rolling 3y/1y, OOS 2019-07→2025-07)
 
 **ปัญหา:** train/test split เดียวอาจฟลุ๊ค test ตกช่วงตลาดขาขึ้นพอดี — ต้องทดสอบข้ามหลาย regime
 
@@ -84,7 +84,7 @@
 - IB API docs — Historical Data Limitations: https://interactivebrokers.github.io/tws-api/historical_limitations.html
 - ib_async docs: https://ib-api-reloaded.github.io/ib_async/
 
-## 8. Engine assumptions (ทำไมต้องสอง engine) — ⬜
+## 8. Engine assumptions (ทำไมต้องสอง engine) — ✅ (validate_backtrader: momentum/SPY ΔSharpe 0.025 → ACCEPTED)
 
 **ปัญหา:** vectorbt fill แบบ vectorized (สมมติ fill ได้ที่ราคา bar เสมอ) — เร็วแต่มองข้าม path-dependence บางอย่าง; backtrader event-driven สมจริงกว่าแต่ช้า
 

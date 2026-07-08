@@ -69,11 +69,33 @@ class RegimeSelector(Strategy):
 
     def generate_signals(self, ohlcv: pd.DataFrame,
                          features: pd.DataFrame | None = None) -> pd.Series:
+        return self._select(ohlcv, features)[0]
+
+    def explain_last(self, ohlcv: pd.DataFrame,
+                     features: pd.DataFrame | None = None) -> dict:
+        """การตัดสินใจ ณ bar ล่าสุด — สำหรับ daily workflow (scripts.today)"""
+        chosen, choice, score_df, sig_df, state = self._select(ohlcv, features)
+        i = len(chosen) - 1
+        names = list(score_df.columns) if score_df is not None else []
+        picked = names[choice[i]] if choice is not None and choice[i] >= 0 else "cash"
+        return {
+            "date": chosen.index[i],
+            "regime_state": None if state is None else state.iloc[i],
+            "chosen_base": picked,
+            "target_position": float(chosen.iloc[i]),
+            "scores": {} if score_df is None else {
+                n: (None if not np.isfinite(v) else round(float(v), 3))
+                for n, v in score_df.iloc[i].items()},
+            "base_signals": {} if sig_df is None else
+                {n: float(v) for n, v in sig_df.iloc[i].items()},
+        }
+
+    def _select(self, ohlcv: pd.DataFrame, features: pd.DataFrame | None):
         idx = ohlcv.index
         if features is None or "regime_state" not in features.columns:
             log.warning("%s: no regime_state in features — flat ทั้งเส้น "
                         "(รัน fit_regimes ก่อน และให้ script ผูก label เข้า features)", self.name)
-            return pd.Series(0.0, index=idx)
+            return pd.Series(0.0, index=idx), None, None, None, None
 
         state = features["regime_state"].reindex(idx).ffill()
         close_ret = ohlcv["close"].pct_change().fillna(0.0)
@@ -87,8 +109,10 @@ class RegimeSelector(Strategy):
             scores[base.name] = self._regime_sharpe(ret, state, min_obs)
             signals[base.name] = sig
 
-        score_arr = pd.DataFrame(scores).fillna(-np.inf).to_numpy()
-        sig_arr = pd.DataFrame(signals).to_numpy()
+        score_df = pd.DataFrame(scores).fillna(-np.inf)
+        sig_df = pd.DataFrame(signals)
+        score_arr = score_df.to_numpy()
+        sig_arr = sig_df.to_numpy()
         best_idx = score_arr.argmax(axis=1)
         best_val = score_arr.max(axis=1)
         target = np.where(best_val > 0, best_idx, -1)     # -1 = เงินสด
@@ -106,4 +130,4 @@ class RegimeSelector(Strategy):
 
         rows = np.arange(n)
         chosen = np.where(choice >= 0, sig_arr[rows, np.clip(choice, 0, None)], 0.0)
-        return pd.Series(chosen, index=idx)
+        return pd.Series(chosen, index=idx), choice, score_df, sig_df, state

@@ -33,6 +33,21 @@ python -m cfl.scripts.download_intraday --symbols SPY --tf "1 hour" --years 2
 
 ข้อมูลลง `data/parquet/{1d,1h,5m}/{SYMBOL}.parquet` (gitignored — rebuild ได้จากสคริปต์เสมอ)
 
+## Dashboard (Streamlit)
+
+```bash
+pip install -e ".[ui]"
+streamlit run app.py      # เปิด http://localhost:8501
+```
+
+4 แท็บ: **วันนี้** (regime ปัจจุบัน + selector เลือก strategy ไหน + LONG/CASH ต่อ symbol),
+**Strategy × Regime** (heatmap ตาราง meta-model), **ผล Walk-forward** (ทุก run ใน results.db
++ equity curve), **Quick Backtest** (ลอง strategy ทันทีจาก browser)
+
+อ่านอย่างเดียว — ไม่ยิง order, ไม่แตะ TWS; อัปเดตข้อมูลยังใช้ CLI:
+`download_daily --update` → `download_aux` → `build_features` → `fit_regimes`
+(หรือ `python -m cfl.scripts.today` ถ้าอยากดูคำตอบใน terminal เฉยๆ)
+
 ## Tests
 
 ```bash

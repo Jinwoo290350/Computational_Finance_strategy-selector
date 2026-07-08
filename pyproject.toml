@@ -18,6 +18,7 @@ dependencies = [
 # engines ติดตั้งตอนถึง M3+ : pip install -e ".[research]"
 research = ["vectorbt", "backtrader", "hmmlearn", "duckdb", "jupyter"]
 dev = ["pytest"]
+ui = ["streamlit"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

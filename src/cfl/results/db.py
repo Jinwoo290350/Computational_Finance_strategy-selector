@@ -34,6 +34,18 @@ def get_run(con: sqlite3.Connection, run_id: str) -> dict | None:
     return dict(zip([c[0] for c in cur.description], r))
 
 
+def load_regime_labels(con: sqlite3.Connection,
+                       model_id: str = "hmm3_spy_wf") -> pd.Series:
+    """คืน state รายวัน (index = midnight UTC) — ว่างถ้ายังไม่เคยรัน fit_regimes"""
+    df = pd.read_sql("SELECT date, state FROM regime_labels WHERE model_id = ?",
+                     con, params=(model_id,))
+    if df.empty:
+        return pd.Series(dtype=float, name="regime_state")
+    s = pd.Series(df["state"].to_numpy(dtype=float),
+                  index=pd.to_datetime(df["date"], utc=True), name="regime_state")
+    return s.sort_index()
+
+
 def insert_regime_labels(con: sqlite3.Connection, labels: pd.DataFrame, model_id: str) -> None:
     """labels: index=date, columns state (+ proba_json optional)"""
     rows = [

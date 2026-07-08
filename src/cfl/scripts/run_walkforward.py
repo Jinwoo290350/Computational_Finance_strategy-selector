@@ -66,6 +66,15 @@ def main() -> None:
         if matrix is not None and symbol in matrix.index.get_level_values("symbol"):
             features = matrix.xs(symbol, level="symbol")
 
+        # ผูก regime label (filtered, ไม่มี look-ahead) เข้า features ให้ RegimeSelector/
+        # VolRegimeFilter ใช้ — ว่างเปล่าถ้ายังไม่เคยรัน fit_regimes
+        regimes = results_db.load_regime_labels(con)
+        if not regimes.empty:
+            if features is None:
+                features = pd.DataFrame(index=ohlcv.index)
+            features = features.copy()
+            features["regime_state"] = regimes.reindex(features.index)
+
         result = walkforward.run(
             strategy_cls, ohlcv, features, costs,
             train_bars=args.train_bars, test_bars=args.test_bars, anchored=args.anchored)

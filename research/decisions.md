@@ -25,3 +25,10 @@
 - **backtrader replay ใช้ order_target_percent(95%)** กัน reject จาก slippage — vectorbt ใช้ 100% ทำให้ total return ต่าง ~scale แต่ Sharpe แทบไม่ต่าง (วัดแล้ว Δ0.025)
 - **ผล M5 cross-check (momentum/SPY)**: vectorbt 0.819 vs backtrader 0.794 → ACCEPTED ใต้เกณฑ์ 20%
 - **ผล M6**: regime กระจาย calm 50% / normal 38% / turbulent 12%; grid ชี้ชัด — trend strategies (momentum/breakout) Sharpe 1.5–1.9 ใน calm แต่ติดลบใน turbulent, mean_reversion/QQQ กลับบวก (0.98) ใน turbulent, vol_filter ช่วย momentum รอดใน turbulent (0.27 vs −0.09) = meta-model มีอะไรให้เรียนจริง
+
+## 2026-07-08 — RegimeSelector (strategy ตัวที่ 5, meta-model v1)
+
+- **การเลือกใช้ expanding per-regime mean return ถึง t-1** (cumsum หักวันนี้) + เกณฑ์ "ต้องเคยทำเงินจริงใน regime นี้ (>0) และมีประวัติ ≥ min_obs วัน ไม่งั้นถือเงินสด"
+- **base strategies ใช้ param default คงที่** ไม่ sweep — เพื่อให้ n_trials ของ selector = 2 (แค่ min_obs) DSR ไม่โดนเฟ้อ
+- **ผล OOS v1 (ซื่อสัตย์):** SPY Sharpe 0.37 / QQQ 0.65 — *แพ้* single strategy ที่ดีสุด (momentum/QQQ 1.02) สาเหตุที่วินิจฉัยได้: (1) สลับ strategy รายวัน → turnover 46/ปี บน SPY โดน cost กัด (2) ประวัติ per-regime สั้น (~1-6 ปี) expanding mean ยัง noisy (3) fold 1 flat ทั้งปีเพราะ regime labels เริ่ม 2019-08 (4) ข้อดีที่เห็น: MaxDD ต่ำกว่า (−18.6% QQQ) และใน grid ตัว selector ติดบวกใน turbulent (0.39 QQQ) ตามที่ตั้งใจ
+- **ทางปรับปรุง v2 (ยังไม่ทำ):** hysteresis/min-holding ลด churn, เลือกด้วย per-regime Sharpe แทน mean, rebalance รายเดือน, ให้ selector เลือก "vol_filter(momentum)" เป็น base ด้วย, รอ regime history ยาวขึ้น

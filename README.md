@@ -32,3 +32,14 @@ python -m cfl.scripts.download_intraday --symbols SPY --tf "1 hour" --years 2
 ```
 
 ข้อมูลลง `data/parquet/{1d,1h,5m}/{SYMBOL}.parquet` (gitignored — rebuild ได้จากสคริปต์เสมอ)
+
+## Tests
+
+```bash
+pip install -e ".[dev]"
+pytest            # ~8 วิ ไม่ต้องมี TWS/ข้อมูลจริง — ใช้ synthetic data ทั้งหมด
+```
+
+ครอบ: metrics + Deflated Sharpe (คุณสมบัติ "ลองเยอะ = DSR ลด"), signal contract ทุก strategy,
+look-ahead guard (features + strategies), execution lag t→t+1, walk-forward mechanics,
+parquet upsert/dedupe, quality checks — รันก่อน commit ทุกครั้งที่แก้โค้ด core

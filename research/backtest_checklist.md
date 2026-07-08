@@ -3,7 +3,7 @@
 > เอกสารวิจัยประกอบ [PLAN.md](../PLAN.md) — ทุกข้อมี source อ้างอิง และระบุว่าระบบเราจัดการอย่างไร
 > อัปเดตทุก milestone: ติ๊ก ✅ เมื่อ implement + verify แล้ว
 
-## 1. Survivorship bias — ⬜
+## 1. Survivorship bias — ✅ (universe.yaml บันทึก added_date ทุกตัวแล้ว)
 
 **ปัญหา:** ถ้า backtest ด้วยรายชื่อหุ้น "ปัจจุบัน" ย้อนหลัง 10 ปี = เลือกเฉพาะผู้รอดชีวิต ผลจะสวยเกินจริงอัตโนมัติ (หุ้นที่ล้ม/ถูกถอดหายไปจาก sample)
 
@@ -26,7 +26,7 @@
 **Sources:**
 - López de Prado (2018), *AFML* — Ch. 7 (purged cross-validation), Ch. 11
 
-## 3. Adjusted prices (split/dividend) — ⬜
+## 3. Adjusted prices (split/dividend) — ✅ (downloader ใช้ ADJUSTED_LAST + quality.py flag split)
 
 **ปัญหา:** ราคาไม่ adjust ทำให้เกิด "แท่ง crash ปลอม" วันที่หุ้นแตกพาร์ (เช่น split 4:1 = -75% ในวันเดียว) → signal มั่ว; แต่ราคา adjust ก็ไม่ใช่ราคาที่ fill จริงในอดีต
 
@@ -69,7 +69,7 @@
 **Sources:**
 - López de Prado (2018), *AFML* — Ch. 11–12 (Backtesting through Cross-Validation)
 
-## 7. ข้อจำกัดข้อมูล IB TWS — ⬜
+## 7. ข้อจำกัดข้อมูล IB TWS — ✅ (ib_client.py: pacing sleep, backoff 162, แจ้ง 354/10167; downloader: loop-back)
 
 **สิ่งที่ต้องรู้:**
 - **Pacing**: identical request ≤6 ครั้ง/10 วิ, รวม ~60 requests/10 นาที → `ib_client.py` บังคับ `ib.sleep(2-3)` ทุก request
@@ -94,7 +94,7 @@
 - vectorbt docs — Portfolio.from_signals: https://vectorbt.dev/api/portfolio/base/
 - backtrader docs: https://www.backtrader.com/docu/
 
-## 9. Data quality — ⬜
+## 9. Data quality — ✅ (quality.py — verify แล้วกับข้อมูลจริง 5 symbols)
 
 **เช็คทุกครั้งหลัง download (`data/quality.py`):**
 - Duplicate timestamps / index ไม่ monotonic → fail
@@ -105,7 +105,7 @@
 **Sources:**
 - López de Prado (2018), *AFML* — Ch. 2 (Financial Data Structures)
 
-## 10. Options-derived features (phase นี้ใช้เป็น feature ไม่ backtest options ตรง) — ⬜
+## 10. Options-derived features (phase นี้ใช้เป็น feature ไม่ backtest options ตรง) — 🔶 (IV/HV/VIX/SKEW ดึงได้แล้ว — เหลือ IV rank/percentile ใน features/ และ put/call best-effort)
 
 | Feature | แหล่ง | หมายเหตุ |
 |---|---|---|

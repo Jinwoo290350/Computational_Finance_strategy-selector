@@ -1,0 +1,26 @@
+[project]
+name = "cfl"
+version = "0.1.0"
+description = "Computational Finance Lab — quant research & backtest system (IB data, feature store, strategy library)"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "ib_async>=1.0",
+    "pandas>=2.0",
+    "numpy",
+    "pyarrow",
+    "yfinance",
+    "python-dotenv",
+    "pyyaml",
+    "matplotlib",
+]
+
+[project.optional-dependencies]
+# engines ติดตั้งตอนถึง M3+ : pip install -e ".[research]"
+research = ["vectorbt", "backtrader", "hmmlearn", "duckdb", "jupyter"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]

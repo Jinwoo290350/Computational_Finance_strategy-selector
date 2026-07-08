@@ -1,0 +1,27 @@
+# Universe เริ่มต้น ~23 ตัว: ETF หลัก + mega/large caps กระจาย sector
+# added_date สำคัญมาก: กัน survivorship bias — ตอนวิเคราะห์ย้อนหลังให้ตัดช่วงก่อน added_date ออกได้
+# (ดู research/backtest_checklist.md ข้อ 1)
+symbols:
+  - {symbol: SPY,  exchange: ARCA,   sector: etf,          added_date: 2026-07-08}
+  - {symbol: QQQ,  exchange: NASDAQ, sector: etf,          added_date: 2026-07-08}
+  - {symbol: IWM,  exchange: ARCA,   sector: etf,          added_date: 2026-07-08}
+  - {symbol: AAPL, exchange: NASDAQ, sector: tech,         added_date: 2026-07-08}
+  - {symbol: MSFT, exchange: NASDAQ, sector: tech,         added_date: 2026-07-08}
+  - {symbol: NVDA, exchange: NASDAQ, sector: tech,         added_date: 2026-07-08}
+  - {symbol: AVGO, exchange: NASDAQ, sector: tech,         added_date: 2026-07-08}
+  - {symbol: AMZN, exchange: NASDAQ, sector: consumer,     added_date: 2026-07-08}
+  - {symbol: GOOGL, exchange: NASDAQ, sector: tech,        added_date: 2026-07-08}
+  - {symbol: META, exchange: NASDAQ, sector: tech,         added_date: 2026-07-08}
+  - {symbol: TSLA, exchange: NASDAQ, sector: consumer,     added_date: 2026-07-08}
+  - {symbol: JPM,  exchange: NYSE,   sector: financials,   added_date: 2026-07-08}
+  - {symbol: BAC,  exchange: NYSE,   sector: financials,   added_date: 2026-07-08}
+  - {symbol: XOM,  exchange: NYSE,   sector: energy,       added_date: 2026-07-08}
+  - {symbol: CVX,  exchange: NYSE,   sector: energy,       added_date: 2026-07-08}
+  - {symbol: UNH,  exchange: NYSE,   sector: healthcare,   added_date: 2026-07-08}
+  - {symbol: JNJ,  exchange: NYSE,   sector: healthcare,   added_date: 2026-07-08}
+  - {symbol: LLY,  exchange: NYSE,   sector: healthcare,   added_date: 2026-07-08}
+  - {symbol: PG,   exchange: NYSE,   sector: staples,      added_date: 2026-07-08}
+  - {symbol: KO,   exchange: NYSE,   sector: staples,      added_date: 2026-07-08}
+  - {symbol: HD,   exchange: NYSE,   sector: consumer,     added_date: 2026-07-08}
+  - {symbol: WMT,  exchange: NYSE,   sector: staples,      added_date: 2026-07-08}
+  - {symbol: COST, exchange: NASDAQ, sector: staples,      added_date: 2026-07-08}

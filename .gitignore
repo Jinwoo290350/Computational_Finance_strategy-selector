@@ -1,0 +1,18 @@
+# secrets — ห้าม commit เด็ดขาด (บทเรียนจาก QuantAgent_Myway)
+.env
+
+# data — rebuild ได้จาก scripts
+data/
+
+# python
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+build/
+
+# notebooks
+notebooks/.ipynb_checkpoints/
+
+# os
+.DS_Store

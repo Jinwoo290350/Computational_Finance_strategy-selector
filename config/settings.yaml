@@ -1,0 +1,29 @@
+# การตั้งค่าที่ไม่ใช่ secret เท่านั้น — secret ไว้ใน .env
+ib:
+  host: 127.0.0.1
+  port: 7497            # 7497 = TWS paper, 7496 = TWS live
+  client_id: 11
+  pacing_delay: 2.5     # วินาที sleep หลังทุก historical request (กัน pacing violation)
+  market_data_type: 1   # 1=real-time, 3=delayed (fallback เมื่อไม่มี subscription)
+  timeout: 60           # วินาที ต่อ request
+
+paths:
+  parquet_dir: data/parquet
+  aux_dir: data/aux
+  features_dir: data/features
+  results_dir: data/results
+  results_db: data/results.db
+
+universe_file: config/universe.yaml
+
+costs:
+  commission_pct: 0.0005   # 0.05% ต่อข้าง (conservative กว่า IB tiered จริง)
+  slippage_pct: 0.0002     # 0.02% ต่อข้าง
+
+download:
+  daily_duration: "10 Y"
+  daily_what_to_show: ADJUSTED_LAST   # adjust split+dividend สำหรับ signal research
+  intraday_chunks:                    # duration ต่อ 1 request (ข้อจำกัด IB duration-per-barsize)
+    "1 hour": "1 M"
+    "5 mins": "1 W"
+  use_rth: true

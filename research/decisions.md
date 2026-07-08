@@ -32,3 +32,12 @@
 - **base strategies ใช้ param default คงที่** ไม่ sweep — เพื่อให้ n_trials ของ selector = 2 (แค่ min_obs) DSR ไม่โดนเฟ้อ
 - **ผล OOS v1 (ซื่อสัตย์):** SPY Sharpe 0.37 / QQQ 0.65 — *แพ้* single strategy ที่ดีสุด (momentum/QQQ 1.02) สาเหตุที่วินิจฉัยได้: (1) สลับ strategy รายวัน → turnover 46/ปี บน SPY โดน cost กัด (2) ประวัติ per-regime สั้น (~1-6 ปี) expanding mean ยัง noisy (3) fold 1 flat ทั้งปีเพราะ regime labels เริ่ม 2019-08 (4) ข้อดีที่เห็น: MaxDD ต่ำกว่า (−18.6% QQQ) และใน grid ตัว selector ติดบวกใน turbulent (0.39 QQQ) ตามที่ตั้งใจ
 - **ทางปรับปรุง v2 (ยังไม่ทำ):** hysteresis/min-holding ลด churn, เลือกด้วย per-regime Sharpe แทน mean, rebalance รายเดือน, ให้ selector เลือก "vol_filter(momentum)" เป็น base ด้วย, รอ regime history ยาวขึ้น
+
+## 2026-07-08 — RegimeSelector v2 (per-regime Sharpe + hysteresis)
+
+- **Scoring เปลี่ยนจาก expanding mean → expanding per-regime Sharpe** (cumsum + cumsum² หักวันนี้, variance แบบ population กัน div0) — ให้น้ำหนักความสม่ำเสมอ ไม่ใช่แค่ขนาดกำไร
+- **Hysteresis: สลับ "ตัวที่ตาม" ได้ต่อเมื่อถือมาแล้ว ≥ min_hold วัน** (grid 5/21) — walkforward เลือก min_hold=21 เกือบทุก fold = ยืนยันว่า churn คือปัญหาจริงของ v1
+- **ผล v1 → v2 (OOS 2019–2025):** SPY Sharpe 0.37→**0.84**, MaxDD −20.7%→**−10.5%**, turnover 47→16, DSR 0.67→0.84, PF 2.87, win rate 68% / QQQ 0.65→0.60 (ทรงเดิม, MaxDD แย่ลงเล็กน้อย)
+- **Engine cross-check v2/SPY: ΔSharpe 0.008 → ACCEPTED** (vectorbt 0.840 vs backtrader 0.831)
+- **จุดขายจริงของ selector อยู่ในตาราง regime:** เป็นตัวเดียวที่ Sharpe บวกทั้ง calm(1.29)/normal(0.28)/turbulent(**1.09** — สูงสุดในตาราง) — มันไม่ชนะ momentum ใน calm แต่ไม่ตายที่ไหนเลย exposure แค่ 31% = คุณสมบัติที่ต้องการจาก meta-model
+- fit_regimes grid ตอนนี้ใช้ run ล่าสุดต่อ (strategy, symbol) — กัน v1/v2 ปนเฉลี่ยกัน

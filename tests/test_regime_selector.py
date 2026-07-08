@@ -41,6 +41,19 @@ def test_selector_learns_per_regime():
     assert (sig.iloc[200:] == 0).all()
 
 
+def test_hysteresis_blocks_switch():
+    """min_hold ใหญ่ = ติดกับตัวเดิมแม้ regime เปลี่ยน / min_hold เล็ก = สลับได้ทัน"""
+    ohlcv, features = make_two_regime_market()
+    stuck = RegimeSelector(bases=[AlwaysLong()], min_obs=40, min_hold=10_000)
+    sig_stuck = stuck.generate_signals(ohlcv, features)
+    # เลือก always_long ที่ bar 40 แล้วสลับออกไม่ได้อีกเลย → long ยาวถึงจบ
+    assert (sig_stuck.iloc[200:] == 1.0).all()
+
+    fast = RegimeSelector(bases=[AlwaysLong()], min_obs=40, min_hold=5)
+    sig_fast = fast.generate_signals(ohlcv, features)
+    assert (sig_fast.iloc[200:] == 0.0).all()  # สลับเป็นเงินสดทันทีที่เข้า regime ใหม่
+
+
 def test_selector_flat_without_regime_feature(ohlcv):
     sig = RegimeSelector().generate_signals(ohlcv, features=None)
     assert (sig == 0).all()

@@ -85,7 +85,9 @@ def main() -> None:
     grid = pd.read_sql(
         "SELECT r.strategy || '/' || r.symbol AS strat, p.state, p.sharpe "
         "FROM strategy_regime_perf p JOIN runs r USING(run_id) "
-        f"WHERE p.model_id='{MODEL_ID}'", con)
+        f"WHERE p.model_id='{MODEL_ID}' AND r.run_id IN ("
+        "  SELECT run_id FROM runs WHERE mode='walkforward' "
+        "  GROUP BY strategy, symbol HAVING ts = MAX(ts))", con)
     pivot = grid.pivot_table(index="strat", columns="state", values="sharpe").round(2)
     pivot.columns = [STATE_NAMES.get(c, c) for c in pivot.columns]
     print(f"\nstrategy x regime OOS Sharpe grid ({len(rows)} rows inserted):")

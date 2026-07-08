@@ -1,14 +1,18 @@
-"""RegimeSelector — meta-strategy ตัวแรก: regime ตัดสินว่าใช้ strategy ไหน
+"""RegimeSelector v2 — meta-strategy: regime ตัดสินว่าใช้ strategy ไหน
 
 กติกา ณ วัน t:
-1. ดู regime state ของวัน t (จาก features["regime_state"] — HMM แบบ filtered ไม่มีอนาคต)
-2. คำนวณผลตอบแทนย้อนหลังของ base strategy แต่ละตัว เฉพาะวันที่อยู่ใน regime เดียวกัน
-   ด้วย expanding mean ถึงวัน t-1 เท่านั้น (cumsum หักวันนี้ออก)
-3. เลือก strategy ที่ mean สูงสุดและ > 0 แล้วใช้ signal ของมัน — ถ้าไม่มีตัวไหนเคย
-   ทำเงินใน regime นี้ (หรือข้อมูลไม่พอ min_obs) → ถือเงินสด
+1. ดู regime state ของวัน t (HMM filtered — ไม่มีอนาคต)
+2. คะแนนของ base แต่ละตัว = per-regime Sharpe (expanding ถึง t-1 เท่านั้น:
+   cumsum/cumsum² หักวันนี้ออก) เฉพาะวันที่อยู่ใน regime เดียวกับวันนี้
+3. เลือกตัวที่ Sharpe สูงสุดและ > 0 — ไม่มีตัวไหนผ่าน (หรือประวัติ < min_obs) → เงินสด
+4. hysteresis: สลับ "ตัวที่ตาม" ได้ต่อเมื่อถือตัวเดิมมาแล้ว ≥ min_hold วัน
+   (ลด churn รายวันของ v1 ที่โดน cost กัด) — signal ของตัวที่ถูกเลือกยังเข้า/ออก
+   ตาม logic ของมันเองได้อิสระ
 
 base strategies ใช้ param default คงที่ — selector เรียนรู้แค่ "เลือกตัวไหน"
-เพื่อให้ n_trials ต่ำและ DSR ซื่อสัตย์ (ไม่ sweep ทุกอย่างพร้อมกัน)
+เพื่อให้ n_trials ต่ำ (grid 4) และ DSR ซื่อสัตย์
+
+v1 (expanding mean, ไม่มี hysteresis): OOS SPY 0.37 / QQQ 0.65 — ดู research/decisions.md
 """
 
 from __future__ import annotations
@@ -29,12 +33,29 @@ log = logging.getLogger(__name__)
 class RegimeSelector(Strategy):
     name = "regime_selector"
     param_grid = {
-        "min_obs": [40, 80],   # จำนวนวันขั้นต่ำใน regime นั้นก่อนกล้าตัดสิน
+        "min_obs": [40, 80],    # วันขั้นต่ำใน regime นั้นก่อนกล้าตัดสิน
+        "min_hold": [5, 21],    # hysteresis: ถือตัวเดิมอย่างน้อยกี่วันก่อนสลับได้
     }
 
     def __init__(self, bases: list[Strategy] | None = None, **params):
         super().__init__(**params)
         self.bases = bases if bases is not None else [Momentum(), MeanReversion(), Breakout()]
+
+    def _regime_sharpe(self, ret: pd.Series, state: pd.Series, min_obs: int) -> pd.Series:
+        """per-regime Sharpe (per-period) ณ วัน t จากข้อมูลถึง t-1 — vectorized"""
+        df = pd.DataFrame({"ret": ret, "ret2": ret**2, "st": state})
+        mask = df["st"].notna()
+        g = df.loc[mask].groupby("st")
+        cnt = g.cumcount()
+        s1 = g["ret"].cumsum() - df.loc[mask, "ret"]      # sum ถึง t-1
+        s2 = g["ret2"].cumsum() - df.loc[mask, "ret2"]
+        mean = s1 / cnt
+        var = (s2 / cnt - mean**2).clip(lower=0.0)
+        std = np.sqrt(var)
+        # std=0 (returns คงที่ — เกิดได้ใน synthetic data): เครื่องหมายของ mean ตัดสิน
+        score = np.where(std > 0, mean / std,
+                         np.where(mean > 0, np.inf, -np.inf))
+        return pd.Series(score, index=df.index[mask]).where(cnt >= min_obs).reindex(ret.index)
 
     def generate_signals(self, ohlcv: pd.DataFrame,
                          features: pd.DataFrame | None = None) -> pd.Series:
@@ -47,29 +68,32 @@ class RegimeSelector(Strategy):
         state = features["regime_state"].reindex(idx).ffill()
         close_ret = ohlcv["close"].pct_change().fillna(0.0)
         min_obs = self.params["min_obs"]
+        min_hold = self.params["min_hold"]
 
-        scores: dict[str, pd.Series] = {}
-        signals: dict[str, pd.Series] = {}
+        scores, signals = {}, {}
         for base in self.bases:
             sig = base.generate_signals(ohlcv, features)
-            ret = sig.shift(1).fillna(0.0) * close_ret   # ผลตอบแทนรายวันของ base (gross)
-            df = pd.DataFrame({"ret": ret, "st": state})
-            mask = df["st"].notna()
-            g = df.loc[mask].groupby("st")["ret"]
-            cnt = g.cumcount()                            # obs ก่อนหน้าใน regime เดียวกัน
-            prior_sum = g.cumsum() - df.loc[mask, "ret"]  # cumsum ไม่รวมวันนี้ → ถึง t-1
-            mean_prior = (prior_sum / cnt).where(cnt >= min_obs)
-            scores[base.name] = mean_prior.reindex(idx)
+            ret = sig.shift(1).fillna(0.0) * close_ret    # ผลตอบแทนรายวันของ base (gross)
+            scores[base.name] = self._regime_sharpe(ret, state, min_obs)
             signals[base.name] = sig
 
-        score_df = pd.DataFrame(scores).fillna(-np.inf)
-        best_name = score_df.idxmax(axis=1)
-        best_score = score_df.max(axis=1)
+        score_arr = pd.DataFrame(scores).fillna(-np.inf).to_numpy()
+        sig_arr = pd.DataFrame(signals).to_numpy()
+        best_idx = score_arr.argmax(axis=1)
+        best_val = score_arr.max(axis=1)
+        target = np.where(best_val > 0, best_idx, -1)     # -1 = เงินสด
 
-        chosen = pd.Series(0.0, index=idx)
-        usable = best_score > 0                           # ต้องเคยทำเงินจริงใน regime นี้
-        sig_df = pd.DataFrame(signals)
-        for name in sig_df.columns:
-            m = usable & (best_name == name)
-            chosen[m] = sig_df.loc[m, name]
-        return chosen
+        # hysteresis state machine: สลับได้ต่อเมื่อถือตัวเดิม ≥ min_hold วัน
+        n = len(idx)
+        choice = np.empty(n, dtype=int)
+        current, hold = -1, min_hold                       # เริ่มจากเงินสด สลับได้ทันที
+        for i in range(n):
+            if target[i] != current and hold >= min_hold:
+                current, hold = int(target[i]), 0
+            else:
+                hold += 1
+            choice[i] = current
+
+        rows = np.arange(n)
+        chosen = np.where(choice >= 0, sig_arr[rows, np.clip(choice, 0, None)], 0.0)
+        return pd.Series(chosen, index=idx)

@@ -41,3 +41,17 @@
 - **Engine cross-check v2/SPY: ΔSharpe 0.008 → ACCEPTED** (vectorbt 0.840 vs backtrader 0.831)
 - **จุดขายจริงของ selector อยู่ในตาราง regime:** เป็นตัวเดียวที่ Sharpe บวกทั้ง calm(1.29)/normal(0.28)/turbulent(**1.09** — สูงสุดในตาราง) — มันไม่ชนะ momentum ใน calm แต่ไม่ตายที่ไหนเลย exposure แค่ 31% = คุณสมบัติที่ต้องการจาก meta-model
 - fit_regimes grid ตอนนี้ใช้ run ล่าสุดต่อ (strategy, symbol) — กัน v1/v2 ปนเฉลี่ยกัน
+
+## 2026-07-08 — ทดลอง base ตัวที่ 4: vol_filter(momentum)
+
+เปรียบเทียบ 3 config ของ selector (OOS 2019–2025, walkforward เดิมทุกอย่าง):
+
+| config | SPY Sharpe/DSR | QQQ Sharpe/DSR |
+|---|---|---|
+| v2: 3 bases (mom, mr, bo) | **0.84 / 0.84** | 0.60 / 0.71 |
+| 4 bases (+vf(mom)) — default ปัจจุบัน | 0.67 / 0.74 | 0.66 / 0.78 |
+| swap: (vf(mom), mr, bo) | 0.74 / 0.78 | **0.67 / 0.79** |
+
+- **บทเรียน: base ที่ correlate กันสูง (momentum กับ vol_filter(momentum)) ทำให้การเลือกบน train มี noise** — บน SPY คะแนนสองตัวนี้ใกล้กันจน selector สลับไปมาแบบไร้สาระ ผล Sharpe ตก 0.84→0.67
+- ไม่มี config ไหน dominate ทั้งสอง symbol — เก็บ default = 4 bases ตามที่ user สั่ง แต่**คำแนะนำ**: ถ้าจะ deploy บน SPY ให้กลับไป 3 bases เดิม (แก้ `default_bases()` บรรทัดเดียว) หรือใช้ swap config; กติกาที่ควรจำ: **bases ของ selector ควร decorrelated กัน**
+- ไอเดีย v3 ถ้าจะแก้จริง: penalize คะแนนตาม correlation ระหว่าง base ที่กำลังถือกับตัวท้าชิง (switch เฉพาะเมื่อดีกว่าอย่างมีนัย)

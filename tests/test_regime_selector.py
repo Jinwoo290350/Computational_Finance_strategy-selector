@@ -59,6 +59,13 @@ def test_selector_flat_without_regime_feature(ohlcv):
     assert (sig == 0).all()
 
 
+def test_default_bases_include_vol_filter():
+    from cfl.strategies.regime_selector import default_bases
+    names = [b.name for b in default_bases()]
+    assert names == ["momentum", "mean_reversion", "breakout", "vol_filter(momentum)"]
+    assert len(set(names)) == 4  # ชื่อไม่ชนกัน (ใช้เป็น dict key)
+
+
 def test_selector_no_lookahead():
     ohlcv, features = make_two_regime_market()
     sel = RegimeSelector(bases=[AlwaysLong()], min_obs=40)

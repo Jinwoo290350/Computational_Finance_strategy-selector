@@ -26,8 +26,18 @@ from cfl.strategies.base import Strategy
 from cfl.strategies.breakout import Breakout
 from cfl.strategies.mean_reversion import MeanReversion
 from cfl.strategies.momentum import Momentum
+from cfl.strategies.vol_regime_filter import VolRegimeFilter
 
 log = logging.getLogger(__name__)
+
+
+def default_bases() -> list[Strategy]:
+    """4 base ให้เลือก: 3 ตัวดิบ + vol_filter(momentum) ที่พิสูจน์แล้วว่าอึดใน turbulent
+
+    ถ้า features ไม่มี mkt_term_ratio ตัว filter จะ passthrough = ซ้ำกับ momentum
+    (tie → argmax เลือกตัวแรก = deterministic, ไม่มีผลข้างเคียง)
+    """
+    return [Momentum(), MeanReversion(), Breakout(), VolRegimeFilter(Momentum())]
 
 
 class RegimeSelector(Strategy):
@@ -39,7 +49,7 @@ class RegimeSelector(Strategy):
 
     def __init__(self, bases: list[Strategy] | None = None, **params):
         super().__init__(**params)
-        self.bases = bases if bases is not None else [Momentum(), MeanReversion(), Breakout()]
+        self.bases = bases if bases is not None else default_bases()
 
     def _regime_sharpe(self, ret: pd.Series, state: pd.Series, min_obs: int) -> pd.Series:
         """per-regime Sharpe (per-period) ณ วัน t จากข้อมูลถึง t-1 — vectorized"""

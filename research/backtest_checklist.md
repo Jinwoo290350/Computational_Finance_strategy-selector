@@ -13,7 +13,7 @@
 - López de Prado, M. (2018). *Advances in Financial Machine Learning*. Wiley — Ch. 11 "The Dangers of Backtesting"
 - Bailey, Borwein, López de Prado, Zhu (2014). "Pseudo-Mathematics and Financial Charlatanism". *Notices of the AMS* 61(5) — https://www.ams.org/notices/201405/rnoti-p458.pdf
 
-## 2. Look-ahead bias — ⬜
+## 2. Look-ahead bias — ✅ (signal-t→trade-t+1 บังคับใน vbt_adapter; mutation test ใน features/base.py ผ่านกับข้อมูลจริง)
 
 **ปัญหา:** signal ณ วัน t ที่แอบใช้ข้อมูลอนาคต (เช่น ใช้ close ของวัน t ตัดสินใจแล้ว "ซื้อที่ open ของวัน t เอง", หรือ normalize feature ด้วยสถิติทั้ง dataset)
 
@@ -105,7 +105,7 @@
 **Sources:**
 - López de Prado (2018), *AFML* — Ch. 2 (Financial Data Structures)
 
-## 10. Options-derived features (phase นี้ใช้เป็น feature ไม่ backtest options ตรง) — 🔶 (IV/HV/VIX/SKEW ดึงได้แล้ว — เหลือ IV rank/percentile ใน features/ และ put/call best-effort)
+## 10. Options-derived features (phase นี้ใช้เป็น feature ไม่ backtest options ตรง) — ✅ (opt_iv/rank/pctile/iv_hv_spread + mkt_vix/term_ratio/skew อยู่ใน matrix ครบ 23 ตัว — เหลือแค่ put/call best-effort)
 
 | Feature | แหล่ง | หมายเหตุ |
 |---|---|---|

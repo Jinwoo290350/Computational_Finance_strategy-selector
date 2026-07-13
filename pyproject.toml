@@ -9,6 +9,7 @@ dependencies = [
     "numpy",
     "pyarrow",
     "yfinance",
+    "massive",
     "python-dotenv",
     "pyyaml",
     "matplotlib",

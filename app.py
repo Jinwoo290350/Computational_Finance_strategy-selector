@@ -66,9 +66,28 @@ def load_grid() -> pd.DataFrame:
     return pivot.round(2)
 
 
+@st.cache_data(ttl=300)
+def load_source_check() -> pd.DataFrame:
+    from cfl.data import massive_source
+    rows = []
+    for sym in settings.universe_symbols():
+        ib = store.load(settings.paths.parquet_dir, sym, "1 day")
+        mv = store.load(massive_source.massive_dir(settings), sym, "1 day")
+        row = {"symbol": sym,
+               "IB ถึงวันที่": None if ib is None else str(ib.index.max().date()),
+               "Massive ถึงวันที่": None if mv is None else str(mv.index.max().date())}
+        r = massive_source.cross_check_vs_ib(settings, sym)
+        if r:
+            row["max Δreturn/วัน"] = f"{r['max_daily_return_diff']:.3%}"
+            row["วันน่าสงสัย"] = r["suspect_days"]
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
 st.title("📊 Regime Lab")
-tab_today, tab_grid, tab_runs, tab_bt = st.tabs(
-    ["🎯 วันนี้", "🌡 Strategy × Regime", "📜 ผล Walk-forward", "⚡ Quick Backtest"])
+tab_today, tab_grid, tab_runs, tab_bt, tab_data = st.tabs(
+    ["🎯 วันนี้", "🌡 Strategy × Regime", "📜 ผล Walk-forward", "⚡ Quick Backtest",
+     "🔍 แหล่งข้อมูล"])
 
 # ---------- แท็บ 1: วันนี้ ----------
 with tab_today:
@@ -187,3 +206,16 @@ with tab_bt:
                 strat_name: pf.value() / pf.init_cash,
                 f"{symbol} buy&hold": bench,
             }))
+
+# ---------- แท็บ 5: แหล่งข้อมูล ----------
+with tab_data:
+    st.caption("เทียบสองแหล่งอิสระ: IB TWS (หลัก — ADJUSTED_LAST 10 ปี) vs "
+               "Massive.com/ex-Polygon (สำรอง — EOD 2 ปี, free tier) "
+               "ต่างกันเกิน 0.5%/วัน = flag ให้ตรวจ")
+    chk = load_source_check()
+    st.dataframe(chk, hide_index=True, width="stretch")
+    st.info("💡 'วันน่าสงสัย' ที่กระจุกในหุ้นปันผลสูง (ตัวละ ~4 วัน/ปี = รายไตรมาส) "
+            "คือ ex-dividend dates — IB adjust ปันผล แต่ Massive adjust เฉพาะ split "
+            "= ความต่างเชิงวิธีการ ไม่ใช่ข้อมูลเสีย / หุ้นไม่จ่ายปันผล (TSLA, AMZN) ต่าง 0%")
+    st.caption("อัปเดต Massive: `python -m cfl.scripts.download_massive --check` "
+               "(ไม่ต้องเปิด TWS — ใช้เป็น backup ยามที่ TWS ไม่พร้อมได้)")

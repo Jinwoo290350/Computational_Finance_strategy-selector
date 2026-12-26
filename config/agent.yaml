@@ -47,7 +47,18 @@ mt5:
 # บอทกฎ (python -m cfl.scripts.bot) — ไม่ใช้ LLM, ใช้ RiskGuard ชุดเดียวกับ agent
 bot:
   symbols: [XAUUSD]
-  strategies: auto        # selector = ตัวเลือกตาม regime (M10, ใช้จริงเมื่อผ่านด่าน fx_selector เท่านั้น ไม่งั้นถอยไป auto) | auto = กลยุทธ์ที่ OOS > 0 และช่วงล่าสุด > 0 (เหมือน advisor) | หรือ list เช่น [ny_orb, {key: supertrend, params: {mult: 3.0, tp_r: 2.0}}]
+  # selector = ตัวเลือกตาม regime (ใช้จริงเมื่อผ่านด่าน fx_selector) | auto = OOS > 0 และช่วงล่าสุด > 0
+  # | list ของ key ในคลัง / {key, params} / {name, rule} (ภาษากฎ — ทดสอบ forward)
+  # 2026-12-26: ทดสอบ forward กฎ EMA บน paper (backtest XAU +0.15R t=1.85 ยังไม่ผ่านเกณฑ์; holdout GBP ยืนยันก่อนหักต้นทุน, AUD ไม่ยืนยัน)
+  strategies:
+    - name: ema_ny_trend
+      hypothesis: ทองช่วง NY เปิดมักวิ่งตามทิศเทรนด์สั้น เมื่อ EMA เรียงตัวชัด
+      rule:
+        long: "ema20 > ema50 and ema50 > ema200 and crossover(close, ema20) and hour_ny >= 8 and hour_ny < 11"
+        short: "ema20 < ema50 and ema50 < ema200 and crossunder(close, ema20) and hour_ny >= 8 and hour_ny < 11"
+        sl_atr: 1.5
+        tp_r: 2.0
+        max_bars: 24
   regime_filter: true     # ข้ามกลยุทธ์ที่ผล OOS ใน regime ปัจจุบันติดลบ (n ≥ min_regime_n)
   min_regime_n: 30
   risk_pct: 0.5

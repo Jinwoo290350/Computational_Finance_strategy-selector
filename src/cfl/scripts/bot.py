@@ -98,7 +98,9 @@ def main() -> None:
     cfg.critic = {**cfg.critic, "enabled": False}        # บอทกฎไม่เรียก LLM
     tb = Toolbox(cfg, approve=auto_approve)
     bcfg = BotConfig.from_dict(cfg.bot)
-    print(f"🤖 บอทกฎ | broker={cfg.broker} | คู่ {bcfg.symbols} | กลยุทธ์ {bcfg.strategies} | "
+    names = bcfg.strategies if isinstance(bcfg.strategies, str) else [
+        (x if isinstance(x, str) else x.get("name") or x.get("key")) for x in bcfg.strategies]
+    print(f"🤖 บอทกฎ | broker={cfg.broker} | คู่ {bcfg.symbols} | กลยุทธ์ {names} | "
           f"เสี่ยง {bcfg.risk_pct}%/ไม้ | สูงสุด {bcfg.max_trades_per_day} ไม้/วัน | regime filter {bcfg.regime_filter}")
 
     if cfg.broker == "mt5":

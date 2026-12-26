@@ -403,3 +403,32 @@ def test_bot_uses_governor_risk_and_writes_auto_review(tmp_path, fake_strategy, 
     sc = json.loads(tb.call("trade_reviews", {})[0])["scorecard"]
     assert sc["bot_live_vs_oos"]["t_sig"]["n"] == 1
     assert not tb.broker.get(p.id).reviewed                     # ทบทวนอัตโนมัติ ≠ คน/agent ทบทวนแล้ว
+
+
+# ------------------------------------------------------------------ กฎจากภาษากฎ (rule) ในบอท
+def test_bot_trades_rule_strategy_and_skips_when_closed(tmp_path):
+    from cfl.agent.bot import BotConfig, RuleBot
+    tb, _, df = make_bot(tmp_path)
+    df.iloc[-2, df.columns.get_loc("close")] = df["high"].iloc[:-2].max() + 20   # แท่งปิดล่าสุดทะลุกรอบ
+    df.iloc[-2, df.columns.get_loc("high")] = df.iloc[-2]["close"] + 1
+    rule = {"long": "close > hh20", "sl_atr": 1.5, "tp_r": 2.0, "max_bars": 24}
+    bc = BotConfig(symbols=["XAUUSD"], strategies=[{"name": "brk", "rule": rule}], regime_filter=False,
+                   stop_file=str(tmp_path / "STOP"), governor={"state_file": str(tmp_path / "g.json")})
+    bot = RuleBot(tb, bc, say=lambda *a: None)
+    (k, _, why), = bot.chosen("XAUUSD")
+    assert k == "brk" and "in-sample" in why
+    bot.run_once(NOW)
+    (p,) = tb.broker.open_positions()
+    assert p.strategy == "brk" and p.side == 1 and p.plan["rule"] == rule and p.plan["expected_is_in_sample"]
+    calls = []
+    tb.m.live = lambda i: calls.append(1)                      # ห้ามดึงราคาเมื่อไม่จำเป็น
+    bot.run_once(NOW + pd.Timedelta(minutes=5))               # แท่งถัดไปยังไม่ปิด
+    bot.run_once(pd.Timestamp("2026-12-05 12:00", tz="UTC"))  # เสาร์ ตลาดปิด
+    assert calls == []
+
+
+def test_bot_rejects_bad_rule(tmp_path):
+    from cfl.agent.bot import BotConfig, RuleBot
+    tb, _, _ = make_bot(tmp_path)
+    with pytest.raises(Exception):
+        RuleBot(tb, BotConfig(strategies=[{"name": "x", "rule": {"long": "__import__('os')"}}]))

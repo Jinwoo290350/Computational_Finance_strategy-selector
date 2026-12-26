@@ -19,7 +19,8 @@ import pandas as pd
 
 from cfl.agent.governor import GovernorConfig, RiskGovernor, trading_day
 from cfl.agent.tools import Toolbox, ToolError, _clean
-from cfl.fx import data, engine, regime, research, selector
+from cfl.agent import rules
+from cfl.fx import data, engine, regime, research, selector, sessions
 from cfl.fx.strategies import STRATEGIES
 
 BAR = pd.Timedelta(minutes=15)
@@ -44,6 +45,32 @@ class BotConfig:
         return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
 
 
+class RuleStrategy:
+    """กฎจากภาษากฎ (rules.py) ให้บอทใช้เหมือนกลยุทธ์ในคลัง — config: {name: ..., rule: {...}}"""
+
+    def __init__(self, name: str, rule: dict, hypothesis: str = ""):
+        r = rules.Rule.from_dict(rule)                       # validate ตั้งแต่เริ่ม
+        if rules.complexity(rule) > rules.MAX_COMPLEXITY:
+            raise ToolError(f"กฎ {name} ซับซ้อนเกิน {rules.MAX_COMPLEXITY} nodes")
+        self.key, self.label, self.rule, self.hypothesis = name, f"กฎ {name}", rule, hypothesis
+        self._r = r
+        idx = pd.date_range("2024-01-01", periods=300, freq="15min", tz="UTC")
+        x = pd.Series(range(300), index=idx, dtype=float) + 100
+        rules.build_setup(pd.DataFrame({"open": x, "high": x + 1, "low": x - 1, "close": x}), r)  # ชื่อ/ฟังก์ชันผิด = พังตอนเริ่ม
+        self.expected: dict[str, dict] = {}
+
+    def setup(self, df: pd.DataFrame, **_):
+        return rules.build_setup(df, self._r)
+
+    def expected_for(self, symbol: str, hist: pd.DataFrame, spread: float) -> dict:
+        """ผล backtest บน history (in-sample ของกฎนี้) ใช้เป็นค่าคาดหวังเทียบผลจริง"""
+        if symbol not in self.expected:
+            tr, _ = engine.run(hist, self.setup(hist), spread)
+            st = engine.stats(tr)
+            self.expected[symbol] = {"exp_r": st["exp_r"], "n": st["n"], "t": st["t_stat"]}
+        return self.expected[symbol]
+
+
 def closed_bars(df: pd.DataFrame, now: pd.Timestamp) -> pd.DataFrame:
     """ตัดแท่งที่ยังไม่ปิด (MT5 CopyRates รวมแท่งปัจจุบันมาด้วย)"""
     return df[df.index + BAR <= now]
@@ -55,6 +82,9 @@ class RuleBot:
         self.last_bar: dict[str, pd.Timestamp] = {}
         self._sel: dict | None = None
         self._warned = False
+        self.custom = {it["name"]: RuleStrategy(it["name"], it["rule"], it.get("hypothesis", ""))
+                       for it in (cfg.strategies if isinstance(cfg.strategies, list) else [])
+                       if isinstance(it, dict) and "rule" in it}
         gc = GovernorConfig.from_dict(cfg.governor)
         self.gov = RiskGovernor(gc, cfg.risk_pct, tb.guard.r["max_risk_pct"], tb.acfg.path(gc.state_file))
         self.risk_now = self.gov.risk_pct if gc.enabled else cfg.risk_pct
@@ -99,11 +129,21 @@ class RuleBot:
         return self._sel
 
     # ------------------------------------------------------------ เลือกกลยุทธ์
+    def strategy(self, key: str):
+        return self.custom.get(key) or STRATEGIES.get(key)
+
     def chosen(self, symbol: str) -> list[tuple[str, dict, str]]:
         """[(key, params, เหตุผลที่เลือก)] เรียงตามคะแนน"""
         if isinstance(self.cfg.strategies, list):
             out = []
             for item in self.cfg.strategies:
+                if isinstance(item, dict) and "rule" in item:
+                    rs = self.custom[item["name"]]
+                    inst = self.tb.m.inst(symbol)
+                    e = rs.expected_for(symbol, self.tb.m.hist(inst), inst.spread)
+                    out.append((rs.key, {}, f"กฎที่ตั้งเอง — backtest in-sample {e['exp_r']:+.3f}R/ไม้ "
+                                            f"n={e['n']} t={e['t']:.2f} (ยังไม่ผ่านเกณฑ์สถิติ = ทดสอบ forward)"))
+                    continue
                 key, params = (item, {}) if isinstance(item, str) else (item["key"], item.get("params", {}))
                 if key not in STRATEGIES:
                     raise ToolError(f"ไม่มีกลยุทธ์ {key}")
@@ -156,7 +196,7 @@ class RuleBot:
 
     def manage_exits(self, symbol: str, df: pd.DataFrame, now: pd.Timestamp) -> None:
         for p in [q for q in self.tb.broker.open_positions() if q.symbol == symbol and q.plan.get("bot")]:
-            st = STRATEGIES.get(p.strategy)
+            st = self.strategy(p.strategy)
             if st is None:
                 continue
             setup = st.setup(df, **p.plan.get("params", {}))
@@ -184,7 +224,7 @@ class RuleBot:
         taken = {(p.plan.get("strategy"), p.plan.get("signal_bar")) for p in self.tb.broker.positions
                  if p.plan.get("bot")}
         for key, params, why_chosen in self.chosen(symbol):
-            setup = STRATEGIES[key].setup(df, **params)
+            setup = self.strategy(key).setup(df, **params)
             _, state = engine.run(df, setup, inst.spread)
             if not state or state["status"] != "signal" or pd.Timestamp(state["time"]) != last:
                 continue
@@ -209,7 +249,7 @@ class RuleBot:
                 "symbol": symbol, "side": "buy" if side > 0 else "sell",
                 "sl": round(sl, d), "tp": round(tp, d), "risk_pct": self.risk_now,
                 "strategy": key,
-                "reason": f"bot: สัญญาณ {STRATEGIES[key].label} แท่ง {last.tz_convert(self.tb.fx.display_tz):%H:%M}",
+                "reason": f"bot: สัญญาณ {self.strategy(key).label} แท่ง {last.tz_convert(self.tb.fx.display_tz):%H:%M}",
                 "bull_case": f"กฎ {key} {params} — {why_chosen}",
                 "bear_case": "ยังไม่ผ่านเกณฑ์สถิติ (edge_ok=false) — อาจเป็น noise; ไม้เดี่ยวมีความแปรปรวนสูง",
                 "invalidation": f"แตะ SL {sl:.{d}f} หรือกติกาปิดของกลยุทธ์ (max {setup.max_bars} แท่ง/session)",
@@ -220,10 +260,14 @@ class RuleBot:
                 p = self.tb.broker.get(res["id"])
                 lb = self.tb.m.leaderboard()
                 row = lb[(lb["symbol"] == symbol) & (lb["strategy"] == key)] if lb is not None else []
+                exp_r = round(float(row.iloc[0]["oos_exp_r"]), 4) if len(row) else None
+                if key in self.custom:
+                    exp_r = self.custom[key].expected.get(symbol, {}).get("exp_r")
+                    p.plan["rule"] = self.custom[key].rule
+                    p.plan["expected_is_in_sample"] = True
                 p.plan.update(bot=True, params=params, signal_bar=last.isoformat(),
                               entry_bar=(last + BAR).isoformat(), entry_quote=round(entry, d + 1),
-                              risk_pct_used=self.risk_now,
-                              expected_r=round(float(row.iloc[0]["oos_exp_r"]), 4) if len(row) else None,
+                              risk_pct_used=self.risk_now, expected_r=exp_r,
                               regime=regime.current(df, now) or None)
                 self.tb.broker.save()
                 self.say(f"  ✅ เปิด {args['side'].upper()} {symbol} {res['lots']} lot @{res['entry']} "
@@ -235,6 +279,10 @@ class RuleBot:
 
     def run_once(self, now: pd.Timestamp | None = None) -> dict:
         now = now or self.tb.m.now()
+        due = sessions.fx_market_open(now) and any(
+            s not in self.last_bar or now >= self.last_bar[s] + 2 * BAR for s in self.cfg.symbols)
+        if not due and getattr(self.tb.broker, "kind", "") == "paper":
+            return {"processed": [], "stopped": False, "risk_pct": self.risk_now, "dd_pct": None}
         for p in self.tb._mark_all():
             self.say(f"  ■ ไม้ {p.symbol} {p.id} ปิดแล้ว ({p.close_reason}) {p.pnl_usd:+.2f}")
             rev = self.auto_review(p)
@@ -250,6 +298,10 @@ class RuleBot:
         for sym in self.cfg.symbols:
             if self.tb.role(sym) == "holdout":
                 continue
+            if not sessions.fx_market_open(now):
+                continue                                      # ตลาดปิด — ไม่ดึงราคา (ไม้ถูกปิดก่อนสุดสัปดาห์แล้ว)
+            if sym in self.last_bar and now < self.last_bar[sym] + 2 * BAR:
+                continue                                      # แท่งถัดไปยังไม่ปิด — ไม่ต้องดึงราคา
             inst = self.tb.m.inst(sym)
             bars = self.tb.m.live(inst)
             df = closed_bars(bars.df, now)

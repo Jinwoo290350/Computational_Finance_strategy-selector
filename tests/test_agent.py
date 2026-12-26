@@ -404,7 +404,9 @@ def test_focus_holdout_blocks_trading_and_idea_search(tmp_path):
     assert err and "ยังไม่เคยทดสอบ" in out                                  # ต้องทดสอบบนคู่หลักก่อน
     tb.call("backtest", {"symbol": "XAUUSD", "rule": rule, "hypothesis": hyp})
     out, err = tb.call("backtest", {"symbol": "GBPUSD", "rule": rule, "hypothesis": hyp, "holdout_check": True})
-    assert not err and json.loads(out)["holdout"]["previous_checks_of_similar_rules"] == 0
+    r = json.loads(out)
+    assert not err and r["holdout"]["previous_checks_of_similar_rules"] == 0
+    assert r["honesty"]["ideas_tested_all_time"] == 1                    # เช็ก holdout ไม่นับเป็นไอเดียใหม่
     out, _ = tb.call("backtest", {"symbol": "GBPUSD", "rule": rule, "hypothesis": hyp, "holdout_check": True})
     assert "warning" in json.loads(out)["holdout"]                       # เช็กซ้ำ = holdout เริ่มไม่สะอาด
 

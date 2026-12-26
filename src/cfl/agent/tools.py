@@ -633,7 +633,9 @@ class Toolbox:
         if pos:
             res["state_at_end_of_history"] = {"status": pos["status"],
                                               "side": "buy" if pos["side"] > 0 else "sell"}
-        total = sum(1 for r in self.journal() if r.get("kind") == "backtest") + 1
+        # การยืนยันบน holdout ไม่ใช่ไอเดียใหม่ — ไม่นับเข้าเกณฑ์ multiple testing
+        total = sum(1 for r in self.journal() if r.get("kind") == "backtest"
+                    and self.role(r.get("symbol", "")) != "holdout") + (holdout_info is None)
         t_need = max(2.0, expected_max_sharpe(1.0, max(total, 2)))
         res["discipline"] = discipline or None
         if holdout_info is not None:

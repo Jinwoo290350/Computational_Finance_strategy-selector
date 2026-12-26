@@ -1,0 +1,64 @@
+# Vibe Trading Agent (M8) — คุยกับ Claude เป็นภาษาคน แล้วมันใช้ tools ของ lab ให้
+# (วิเคราะห์ตลาด / backtest ไอเดีย / คำนวณ lot / ส่ง order เข้าบัญชี paper)
+#
+# credentials: `ant auth login` หรือใส่ ANTHROPIC_API_KEY ใน .env
+
+model: claude-opus-5-5
+effort: medium            # low | medium | high | xhigh | max — งานวิเคราะห์ยาวๆ ใช้ high
+show_thinking: true       # แสดงสรุปความคิดของ agent (สีจาง)
+max_tool_rounds: 25       # กัน loop ไม่จบในหนึ่งคำสั่ง
+
+paper:
+  start_balance: 10000    # USD
+  state_file: data/agent/paper.json
+
+journal_file: data/agent/journal.jsonl
+
+# ราวกันตก — ตรวจในโค้ด ไม่ได้พึ่งให้ AI จำเอง
+risk:
+  max_risk_pct: 1.0             # เสี่ยงต่อไม้ไม่เกิน % ของ equity
+  default_risk_pct: 0.5
+  max_open_positions: 3
+  max_daily_loss_pct: 3.0       # ขาดทุน (realized+unrealized) วันนี้ถึงนี้ = ห้ามเปิดไม้ใหม่
+  min_rr: 1.0                   # TP ต้องอย่างน้อย 1R
+  block_on_no_verdict: true     # advisor บอก "ไม่เล่น" → ปฏิเสธ (ต้องมี override_reason + คุณกดยืนยัน)
+  require_approval: true        # ทุก order / ปิดไม้ ต้องกด y ใน terminal ก่อน
+  max_usd_direction_risk_pct: 1.0   # ความเสี่ยงรวมของไม้ที่เดิมพัน USD ทิศเดียวกัน (buy ทอง + buy EURUSD = short USD สองไม้)
+  allow_same_symbol: false      # ห้ามเปิดคู่เดียวกันซ้อน/สวน
+
+# critic อิสระ (แนว TradingAgents risk team): Claude อีกครั้งที่ไม่เห็นแชท ตรวจแผนก่อนถึงมือคุณ
+critic:
+  enabled: true
+  effort: low
+  block_on_reject: false        # true = critic บอก reject แล้วไม่ให้ส่งเลย (default: แค่แสดงในการ์ด)
+
+# โฟกัส (ตัดสินจากต้นทุน: spread ทอง ~5% ของ ATR M15 vs FX 11–17%, ดู research/decisions.md)
+# primary = สนามหลัก หาไอเดีย+เทรด, ที่ไม่อยู่ในลิสต์ = secondary (เทรดได้),
+# holdout = ห้ามหาไอเดีย/ห้ามเทรด ใช้ยืนยันไอเดียที่เจอบนคู่หลัก (backtest holdout_check) เท่านั้น
+focus:
+  primary: [XAUUSD]
+  holdout: [GBPUSD, AUDUSD]
+
+# บัญชีที่ใช้ส่ง order: paper = จำลองในเครื่อง | mt5 = ผ่าน EA mt5/CFL_Trader.mq5 (บัญชี DEMO เท่านั้น — EA และ Python เช็กทั้งคู่)
+broker: paper
+mt5:
+  state_file: data/agent/mt5_positions.json
+
+# บอทกฎ (python -m cfl.scripts.bot) — ไม่ใช้ LLM, ใช้ RiskGuard ชุดเดียวกับ agent
+bot:
+  symbols: [XAUUSD]
+  strategies: auto        # selector = ตัวเลือกตาม regime (M10, ใช้จริงเมื่อผ่านด่าน fx_selector เท่านั้น ไม่งั้นถอยไป auto) | auto = กลยุทธ์ที่ OOS > 0 และช่วงล่าสุด > 0 (เหมือน advisor) | หรือ list เช่น [ny_orb, {key: supertrend, params: {mult: 3.0, tp_r: 2.0}}]
+  regime_filter: true     # ข้ามกลยุทธ์ที่ผล OOS ใน regime ปัจจุบันติดลบ (n ≥ min_regime_n)
+  min_regime_n: 30
+  risk_pct: 0.5
+  max_trades_per_day: 3
+  poll_sec: 15
+  data_max_age_min: 20    # ราคา M15 เก่ากว่านี้ = ไม่ตัดสินใจ
+  stop_file: data/agent/STOP
+  governor:               # ปรับความเสี่ยงตาม drawdown: ลดทันที เพิ่มกลับ ≤ 20%/วัน ไม่เกิน risk.max_risk_pct
+    enabled: true
+    min_risk_pct: 0.1
+    max_step_up_pct: 20
+    dd_levels: [[5, 0.5], [10, 0.25]]   # drawdown ≥ 5% → ×0.5 ของ risk_pct, ≥ 10% → ×0.25
+    pause_dd_pct: 15                     # ≥ 15% → หยุดเปิดไม้ใหม่ (ไม้เดิมยังดูแลต่อ)
+    state_file: data/agent/governor.json

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "cfl-lab": {
+      "command": "/Users/frank/Vscode/Computational_Finance_Lab/.venv/bin/python",
+      "args": ["-m", "cfl.mcp_server"]
+    }
+  }
+}

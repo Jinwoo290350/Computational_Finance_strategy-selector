@@ -1,0 +1,36 @@
+# FX + ทองคำ ระยะสั้น (M7) — ค่าที่ไม่ใช่ secret
+# pip: ขนาด 1 pip ในหน่วยราคา (ทอง: 1 pip = $0.10 ตามที่โบรกส่วนใหญ่ใช้)
+# spread_pips: ต้นทุน round-trip ที่ใช้ backtest (spread + slippage, ค่า conservative ของบัญชี standard/ECN)
+#   ถ้ามีข้อมูลจาก MT5 bridge จะแสดง spread จริงของโบรกเทียบให้ใน dashboard
+# sessions: session ที่สภาพคล่องของคู่นี้ดี (ใช้ใน verdict "เล่น/ไม่เล่น")
+# currencies: ใช้กรองข่าวเศรษฐกิจที่กระทบคู่นี้
+timeframe: 15m
+history_years: 2          # Massive free tier ย้อนได้ ~2 ปี
+display_tz: Asia/Bangkok
+
+symbols:
+  XAUUSD: {pip: 0.1,    spread_pips: 3.5, massive: "C:XAUUSD", yahoo: "GC=F",      sessions: [london, newyork], currencies: [USD], name: "ทองคำ"}
+  EURUSD: {pip: 0.0001, spread_pips: 1.0, massive: "C:EURUSD", yahoo: "EURUSD=X",  sessions: [london, newyork], currencies: [EUR, USD], name: "ยูโร/ดอลลาร์"}
+  GBPUSD: {pip: 0.0001, spread_pips: 1.5, massive: "C:GBPUSD", yahoo: "GBPUSD=X",  sessions: [london, newyork], currencies: [GBP, USD], name: "ปอนด์/ดอลลาร์"}
+  USDJPY: {pip: 0.01,   spread_pips: 1.2, massive: "C:USDJPY", yahoo: "JPY=X",     sessions: [tokyo, london, newyork], currencies: [USD, JPY], name: "ดอลลาร์/เยน"}
+  AUDUSD: {pip: 0.0001, spread_pips: 1.2, massive: "C:AUDUSD", yahoo: "AUDUSD=X",  sessions: [sydney, tokyo, london], currencies: [AUD, USD], name: "ออสซี่/ดอลลาร์"}
+
+# MT5 (Wine บน Mac) — service CFL_Exporter เขียน CSV มาที่โฟลเดอร์นี้
+mt5_files_dir: "~/Library/Application Support/net.metaquotes.wine.metatrader5/drive_c/Program Files/MetaTrader 5/MQL5/Files"
+# เวลา server ของโบรก: "ny+7" = GMT+2 หน้าหนาว / GMT+3 หน้าร้อน (โบรกส่วนใหญ่ รวม MetaQuotes-Demo), หรือใส่ตัวเลขชั่วโมงคงที่ เช่น 0
+mt5_server_tz: "ny+7"
+
+research:
+  source: massive          # massive (2 ปี, mid) | mt5 (history ยาวจากโบรก, CFL_Exporter InpHistoryBars) | dukascopy (BID, โหลดช้ามาก) — สลับหลังเทียบข้อมูลแล้ว (M10)
+  train_months: 6
+  test_months: 2
+  recent_days: 120          # "ตอนนี้อะไรดี" = ผล OOS ช่วงล่าสุดนี้
+  min_train_trades: 20
+  risk_per_trade_pct: 0.5   # ใช้คำนวณ lot / แสดงผลเป็น % ของพอร์ต
+
+advisor:
+  news_block_before_min: 30
+  news_block_after_min: 15
+  min_range_to_spread: 4.0  # range ที่คาดในชั่วโมงนี้ต้อง ≥ 4 เท่าของ spread ไม่งั้นต้นทุนกินหมด
+  vol_pct_hot: 90           # ATR percentile ≥ นี้ = ผันผวนจัด → ระวัง
+  vol_pct_dead: 10          # ≤ นี้ = ตลาดตาย

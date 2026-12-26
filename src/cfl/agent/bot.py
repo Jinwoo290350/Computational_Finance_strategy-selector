@@ -1,0 +1,273 @@
+"""บอทกฎล้วน (ไม่ใช้ LLM) — เอาสัญญาณจากคลังกลยุทธ์ M7 ไปเทรดในบัญชีทดลอง
+
+ทุกแท่ง M15 ที่ปิด:
+1. sync บัญชี (ไม้ที่โดน SL/TP)
+2. ดูแลไม้ที่บอทเปิด: ปิดตามกติกาของกลยุทธ์ (หมดเวลา max_bars / ปิดตาม session / สัญญาณกลับฝั่ง)
+3. หาไม้ใหม่: กลยุทธ์ที่เลือก → สัญญาณบนแท่งที่เพิ่งปิด → กรอง regime → RiskGuard (ชุดเดียวกับ agent) → ส่ง order
+   SL/TP วางที่โบรกตั้งแต่เปิด ดังนั้นถ้าบอท/คอมดับ ไม้ยังมี SL คุ้มครอง
+
+ไม่มี LLM ในลูป → ฟรี, ผลซ้ำได้, วัดได้ว่ากฎทำงานจริงเหมือน backtest ไหม (เทียบ trade_reviews กับ OOS)
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pandas as pd
+
+from cfl.agent.governor import GovernorConfig, RiskGovernor, trading_day
+from cfl.agent.tools import Toolbox, ToolError, _clean
+from cfl.fx import data, engine, regime, research, selector
+from cfl.fx.strategies import STRATEGIES
+
+BAR = pd.Timedelta(minutes=15)
+
+
+@dataclass
+class BotConfig:
+    symbols: list[str] = field(default_factory=lambda: ["XAUUSD"])
+    strategies: str | list = "auto"
+    regime_filter: bool = True
+    min_regime_n: int = 30
+    risk_pct: float = 0.5
+    max_trades_per_day: int = 3
+    poll_sec: int = 15
+    data_max_age_min: int = 20
+    stop_file: str = "data/agent/STOP"
+    governor: dict = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, d: dict | None) -> "BotConfig":
+        d = dict(d or {})
+        return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
+
+
+def closed_bars(df: pd.DataFrame, now: pd.Timestamp) -> pd.DataFrame:
+    """ตัดแท่งที่ยังไม่ปิด (MT5 CopyRates รวมแท่งปัจจุบันมาด้วย)"""
+    return df[df.index + BAR <= now]
+
+
+class RuleBot:
+    def __init__(self, tb: Toolbox, cfg: BotConfig, say=print):
+        self.tb, self.cfg, self.say = tb, cfg, say
+        self.last_bar: dict[str, pd.Timestamp] = {}
+        self._sel: dict | None = None
+        self._warned = False
+        gc = GovernorConfig.from_dict(cfg.governor)
+        self.gov = RiskGovernor(gc, cfg.risk_pct, tb.guard.r["max_risk_pct"], tb.acfg.path(gc.state_file))
+        self.risk_now = self.gov.risk_pct if gc.enabled else cfg.risk_pct
+
+    # ------------------------------------------------------------ ทบทวนอัตโนมัติ (ไม่ใช้ LLM)
+    def auto_review(self, p) -> dict | None:
+        if not p.plan.get("bot") or p.plan.get("auto_review") or p.exit is None:
+            return None
+        dist = abs(p.entry - p.sl)
+        r = p.r_at(p.exit)
+        exp = p.plan.get("expected_r")
+        held = (pd.Timestamp(p.close_time) - pd.Timestamp(p.open_time)) / BAR if p.close_time else None
+        q = p.plan.get("entry_quote")
+        rev = {"r": round(r, 3), "expected_r": exp,
+               "r_minus_expected": None if exp is None else round(r - exp, 3),
+               "exit": p.close_reason, "bars_held": None if held is None else round(float(held), 1),
+               "regime_at_entry": p.plan.get("regime"), "risk_pct_used": p.plan.get("risk_pct_used"),
+               "slippage_r": None if q is None or not dist else round(p.side * (p.entry - q) / dist, 3),
+               "pnl_usd": p.pnl_usd}
+        p.plan["auto_review"] = rev
+        self.tb.broker.save()
+        self.tb.log("auto_review", id=p.id, symbol=p.symbol, strategy=p.strategy, **rev)
+        return rev
+    # ------------------------------------------------------------ selector (M10) — ใช้เมื่อผ่านด่าน walk-forward เท่านั้น
+    def selector_state(self) -> dict:
+        if self._sel is None:
+            fx = self.tb.fx
+            src = data.history_source(fx)
+            path = fx.data_dir / f"selector{research._suffix(src)}.json"
+            rep = json.loads(path.read_text()) if path.exists() else None
+            st = {"ok": bool(rep and rep.get("passes_gate")), "why": None, "lab": None, "cfg": None}
+            if rep is None:
+                st["why"] = "ยังไม่ได้รัน python -m cfl.scripts.fx_selector"
+            elif not st["ok"]:
+                st["why"] = "selector ไม่ผ่านด่าน: " + "; ".join(rep.get("gate_fail", []))
+            else:
+                _, trades = research.load(fx, src)
+                regs = {sy: regime.regimes(self.tb.m.hist(self.tb.m.inst(sy))) for sy in trades["symbol"].unique()}
+                st["lab"] = selector.label_trades(trades, regs)
+                st["cfg"] = selector.SelectorConfig(**rep["config"])
+            self._sel = st
+        return self._sel
+
+    # ------------------------------------------------------------ เลือกกลยุทธ์
+    def chosen(self, symbol: str) -> list[tuple[str, dict, str]]:
+        """[(key, params, เหตุผลที่เลือก)] เรียงตามคะแนน"""
+        if isinstance(self.cfg.strategies, list):
+            out = []
+            for item in self.cfg.strategies:
+                key, params = (item, {}) if isinstance(item, str) else (item["key"], item.get("params", {}))
+                if key not in STRATEGIES:
+                    raise ToolError(f"ไม่มีกลยุทธ์ {key}")
+                out.append((key, params, "ตั้งเองใน config"))
+            return out
+        lb = self.tb.m.leaderboard()
+        if lb is None:
+            raise ToolError("ยังไม่มี leaderboard — รัน python -m cfl.scripts.fx_research")
+        if self.cfg.strategies == "selector":
+            st = self.selector_state()
+            if st["ok"]:
+                cur = regime.current(self.tb.m.live(self.tb.m.inst(symbol)).df, self.tb.m.now())
+                now = selector.decide_now(st["lab"], st["cfg"], symbol, cur)
+                out = []
+                for r in now[now["play"]].itertuples() if len(now) else []:
+                    row = lb[(lb["symbol"] == symbol) & (lb["strategy"] == r.strategy) & lb["live_params"].notna()]
+                    if len(row):
+                        out.append((r.strategy, json.loads(row.iloc[0]["live_params"]),
+                                    f"selector score {r.score:+.3f}R ใน {cur.get('trend')}/{cur.get('vol')}"))
+                return out
+            if not self._warned:
+                self.say(f"  ⚠ {st['why']} — ใช้เกณฑ์ auto แทน")
+                self._warned = True
+        rows = lb[(lb["symbol"] == symbol) & lb["live_params"].notna()
+                  & (lb["oos_exp_r"] > 0) & (lb["recent_exp_r"] > 0)]
+        return [(r.strategy, json.loads(r.live_params),
+                 f"OOS {r.oos_exp_r:+.2f}R t={r.oos_t_stat:.1f}, ล่าสุด {r.recent_exp_r:+.2f}R")
+                for r in rows.sort_values("score_now", ascending=False).itertuples()]
+
+    def regime_block(self, symbol: str, key: str, df: pd.DataFrame, now: pd.Timestamp) -> str | None:
+        if not self.cfg.regime_filter:
+            return None
+        cur = regime.current(df, now)
+        perf = self.tb.regime_perf()
+        if not cur or perf.empty:
+            return None
+        p = perf[(perf["symbol"] == symbol) & (perf["strategy"] == key)]
+        for axis in ("trend", "vol"):
+            r = p[(p["axis"] == axis) & (p["value"] == cur[axis])]
+            if len(r) and r.iloc[0]["n"] >= self.cfg.min_regime_n and r.iloc[0]["avg_r"] < 0:
+                return (f"regime {axis}={cur[axis]}: OOS ของ {key} ใน regime นี้ "
+                        f"{r.iloc[0]['avg_r']:+.2f}R (n={int(r.iloc[0]['n'])})")
+        return None
+
+    # ------------------------------------------------------------ หนึ่งรอบ
+    def trades_today(self) -> int:
+        t0 = self.tb._day_start()
+        return sum(1 for p in self.tb.broker.positions
+                   if p.plan.get("bot") and pd.Timestamp(p.open_time) >= t0)
+
+    def manage_exits(self, symbol: str, df: pd.DataFrame, now: pd.Timestamp) -> None:
+        for p in [q for q in self.tb.broker.open_positions() if q.symbol == symbol and q.plan.get("bot")]:
+            st = STRATEGIES.get(p.strategy)
+            if st is None:
+                continue
+            setup = st.setup(df, **p.plan.get("params", {}))
+            last = df.index[-1]
+            held = int((df.index >= pd.Timestamp(p.plan.get("entry_bar", p.open_time))).sum())
+            why = None
+            if setup.exit_mask is not None and bool(setup.exit_mask.reindex([last]).fillna(False).iloc[0]):
+                why = "session"
+            elif held >= setup.max_bars:
+                why = "time"
+            elif setup.exit_on_reverse and int(setup.signal.reindex([last]).fillna(0).iloc[0]) == -p.side:
+                why = "reverse"
+            if why:
+                res = json.loads(self.tb.call("close_paper_position",
+                                              {"position_id": p.id, "reason": f"bot exit: {why}"})[0])
+                self.say(f"  ↩ ปิด {symbol} {p.id} ({why}): {res.get('status')} {res.get('pnl_usd', '')}")
+                self.tb.log("bot", action="exit", id=p.id, why=why, result=res)
+                q = self.tb.broker.get(p.id)
+                if q is not None and not q.is_open:
+                    self.auto_review(q)
+
+    def find_entry(self, symbol: str, df: pd.DataFrame, now: pd.Timestamp) -> None:
+        inst = self.tb.m.inst(symbol)
+        last = df.index[-1]
+        taken = {(p.plan.get("strategy"), p.plan.get("signal_bar")) for p in self.tb.broker.positions
+                 if p.plan.get("bot")}
+        for key, params, why_chosen in self.chosen(symbol):
+            setup = STRATEGIES[key].setup(df, **params)
+            _, state = engine.run(df, setup, inst.spread)
+            if not state or state["status"] != "signal" or pd.Timestamp(state["time"]) != last:
+                continue
+            if (key, last.isoformat()) in taken:
+                continue                                      # รีสตาร์ทกลางแท่ง — ไม่เข้าซ้ำ
+            blk = self.regime_block(symbol, key, df, now)
+            if blk:
+                self.say(f"  ⏭ {symbol} {key}: ข้าม — {blk}")
+                self.tb.log("bot", action="skip", symbol=symbol, strategy=key, why=blk)
+                continue
+            if self.trades_today() >= self.cfg.max_trades_per_day:
+                self.say(f"  ⏭ {symbol} {key}: ครบ {self.cfg.max_trades_per_day} ไม้วันนี้แล้ว")
+                return
+            side = int(state["side"])
+            mid, spr, _ = self.tb._quote(inst)
+            entry = mid + side * spr / 2
+            dist = float(state["sl_dist"])
+            sl = entry - side * dist
+            tp = entry + side * float(state["tp_r"]) * dist
+            d = inst.digits()
+            args = {
+                "symbol": symbol, "side": "buy" if side > 0 else "sell",
+                "sl": round(sl, d), "tp": round(tp, d), "risk_pct": self.risk_now,
+                "strategy": key,
+                "reason": f"bot: สัญญาณ {STRATEGIES[key].label} แท่ง {last.tz_convert(self.tb.fx.display_tz):%H:%M}",
+                "bull_case": f"กฎ {key} {params} — {why_chosen}",
+                "bear_case": "ยังไม่ผ่านเกณฑ์สถิติ (edge_ok=false) — อาจเป็น noise; ไม้เดี่ยวมีความแปรปรวนสูง",
+                "invalidation": f"แตะ SL {sl:.{d}f} หรือกติกาปิดของกลยุทธ์ (max {setup.max_bars} แท่ง/session)",
+            }
+            res = json.loads(self.tb.call("place_paper_order", args)[0])
+            status = res.get("status") or res.get("error")
+            if res.get("status") == "filled":
+                p = self.tb.broker.get(res["id"])
+                lb = self.tb.m.leaderboard()
+                row = lb[(lb["symbol"] == symbol) & (lb["strategy"] == key)] if lb is not None else []
+                p.plan.update(bot=True, params=params, signal_bar=last.isoformat(),
+                              entry_bar=(last + BAR).isoformat(), entry_quote=round(entry, d + 1),
+                              risk_pct_used=self.risk_now,
+                              expected_r=round(float(row.iloc[0]["oos_exp_r"]), 4) if len(row) else None,
+                              regime=regime.current(df, now) or None)
+                self.tb.broker.save()
+                self.say(f"  ✅ เปิด {args['side'].upper()} {symbol} {res['lots']} lot @{res['entry']} "
+                         f"SL {args['sl']} TP {args['tp']} [{key}]")
+            else:
+                self.say(f"  ✗ {symbol} {key}: {status} {res.get('reasons') or res.get('error') or ''}")
+            self.tb.log("bot", action="entry", symbol=symbol, strategy=key, result=_clean(res))
+            return                                            # คู่ละไม่เกิน 1 ไม้ต่อแท่ง
+
+    def run_once(self, now: pd.Timestamp | None = None) -> dict:
+        now = now or self.tb.m.now()
+        for p in self.tb._mark_all():
+            self.say(f"  ■ ไม้ {p.symbol} {p.id} ปิดแล้ว ({p.close_reason}) {p.pnl_usd:+.2f}")
+            rev = self.auto_review(p)
+            if rev:
+                self.say(f"    ทบทวน: {rev['r']:+.2f}R (คาด {rev['expected_r']}) ออกด้วย {rev['exit']}")
+        g = self.gov.update(self.tb._equity(), trading_day(now))
+        self.risk_now = g["risk_pct"]
+        if g.get("changed"):
+            self.say(f"  ⚖ governor: เสี่ยง {g['risk_pct']}%/ไม้ — {g['why']}")
+            self.tb.log("governor", **g)
+        stopped = Path(self.tb.acfg.path(self.cfg.stop_file)).exists() or self.risk_now <= 0
+        acted = []
+        for sym in self.cfg.symbols:
+            if self.tb.role(sym) == "holdout":
+                continue
+            inst = self.tb.m.inst(sym)
+            bars = self.tb.m.live(inst)
+            df = closed_bars(bars.df, now)
+            if df.empty:
+                continue
+            last = df.index[-1]
+            if self.last_bar.get(sym) == last:
+                continue                                      # ยังไม่มีแท่งใหม่
+            age = now - (last + BAR)
+            if age > pd.Timedelta(minutes=self.cfg.data_max_age_min):
+                if self.last_bar.get(sym) != last:
+                    self.say(f"  ⚠ {sym}: ราคาล่าสุดเก่า {age} (แหล่ง {bars.source}) — ไม่ตัดสินใจรอบนี้")
+                self.last_bar[sym] = last
+                continue
+            self.last_bar[sym] = last
+            self.manage_exits(sym, df, now)
+            if not stopped:
+                self.find_entry(sym, df, now)
+            acted.append(sym)
+        return {"processed": acted, "stopped": stopped, "risk_pct": self.risk_now,
+                "dd_pct": g.get("dd_pct")}

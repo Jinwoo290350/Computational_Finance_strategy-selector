@@ -1,14 +1,15 @@
-"""ให้ macOS (launchd) รันบอทกฎเองเบื้องหลัง — ไม่ผูกกับ terminal หรือ session ของ Claude
+"""ให้ macOS (launchd) รันบอทกฎ และ dashboard เองเบื้องหลัง — ไม่ผูกกับ terminal หรือ session ของ Claude
 
-python -m cfl.scripts.bot_service install              # ติดตั้ง + เริ่มทันที (default --broker paper)
-python -m cfl.scripts.bot_service install --broker mt5 # บัญชี MT5 demo (EA ต้องรันอยู่)
-python -m cfl.scripts.bot_service status               # รันอยู่ไหม + log ล่าสุด
-python -m cfl.scripts.bot_service restart              # โหลดโค้ด/config/กลยุทธ์ในเครื่องใหม่
-python -m cfl.scripts.bot_service uninstall            # หยุดและเอาออก
+python -m cfl.scripts.bot_service install              # บอท: ติดตั้ง + เริ่มทันที (default --broker paper)
+python -m cfl.scripts.bot_service install --broker mt5 # บอทกับบัญชี MT5 demo (EA ต้องรันอยู่)
+python -m cfl.scripts.bot_service install dashboard    # dashboard ที่ http://localhost:8501 (เฉพาะเครื่องนี้)
+python -m cfl.scripts.bot_service status [all]         # รันอยู่ไหม + log ล่าสุด
+python -m cfl.scripts.bot_service restart [dashboard]  # โหลดโค้ด/config/กลยุทธ์ในเครื่องใหม่
+python -m cfl.scripts.bot_service uninstall [dashboard|all]
 
-- เริ่มเองเมื่อ login, รันใหม่เองถ้าบอทตาย (ไม่ใช่ตอนปิดตามปกติ), กันเครื่อง idle sleep ด้วย caffeinate
-- ปิดฝาโน้ตบุ๊ก (หรือแบตใกล้หมด) = เครื่องหลับ บอทหยุดชั่วคราวจนกว่าเครื่องจะตื่น
-- log: data/agent/bot.log
+- เริ่มเองเมื่อ login, รันใหม่เองถ้าตาย; บอทกันเครื่อง idle sleep ด้วย caffeinate
+- ปิดฝาโน้ตบุ๊ก (หรือแบตใกล้หมด) = เครื่องหลับ ทุกอย่างหยุดชั่วคราวจนกว่าเครื่องจะตื่น
+- log: data/agent/bot.log, data/agent/dashboard.log
 """
 
 from __future__ import annotations
@@ -22,9 +23,19 @@ from pathlib import Path
 
 from cfl.config import PROJECT_ROOT
 
+AGENTS = Path.home() / "Library/LaunchAgents"
+ENV = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin", "PYTHONUNBUFFERED": "1"}
+DASH_PORT = 8501
+
+# บอท (ชื่อเดิมยังใช้ได้ — หน้า dashboard อ้างถึง)
 LABEL = "com.cfl.rulebot"
-PLIST = Path.home() / "Library/LaunchAgents" / f"{LABEL}.plist"
+PLIST = AGENTS / f"{LABEL}.plist"
 LOG = PROJECT_ROOT / "data/agent/bot.log"
+
+SERVICES = {
+    "bot": {"label": LABEL, "log": LOG},
+    "dashboard": {"label": "com.cfl.dashboard", "log": PROJECT_ROOT / "data/agent/dashboard.log"},
+}
 
 
 def _domain() -> str:
@@ -35,25 +46,37 @@ def _launchctl(*args: str, check: bool = False) -> subprocess.CompletedProcess:
     return subprocess.run(["launchctl", *args], capture_output=True, text=True, check=check)
 
 
-def plist(broker: str) -> dict:
-    py = PROJECT_ROOT / ".venv/bin/python"
+def _plist_path(name: str) -> Path:
+    return AGENTS / f"{SERVICES[name]['label']}.plist"
+
+
+def plist(name: str = "bot", broker: str = "paper") -> dict:
+    venv = PROJECT_ROOT / ".venv/bin"
+    s = SERVICES[name]
+    if name == "bot":
+        args = ["/usr/bin/caffeinate", "-i", str(venv / "python"), "-u", "-m", "cfl.scripts.bot", "--broker", broker]
+        keep = {"SuccessfulExit": False}      # ตาย (exit ≠ 0) = รันใหม่; ปิดปกติ/มีตัวอื่นรันอยู่ = ไม่วน
+    else:
+        args = [str(venv / "streamlit"), "run", "app.py", "--server.headless", "true",
+                "--server.address", "127.0.0.1",          # เปิดเฉพาะในเครื่อง ไม่ให้คนในวง Wi-Fi เข้า
+                "--server.port", str(DASH_PORT), "--browser.gatherUsageStats", "false"]
+        keep = True
     return {
-        "Label": LABEL,
-        "ProgramArguments": ["/usr/bin/caffeinate", "-i", str(py), "-u", "-m", "cfl.scripts.bot", "--broker", broker],
+        "Label": s["label"],
+        "ProgramArguments": args,
         "WorkingDirectory": str(PROJECT_ROOT),
         "RunAtLoad": True,
-        "KeepAlive": {"SuccessfulExit": False},      # ตาย (exit ≠ 0) = รันใหม่; ปิดปกติ/มีตัวอื่นรันอยู่ = ไม่วน
-        "ThrottleInterval": 60,
+        "KeepAlive": keep,
+        "ThrottleInterval": 60 if name == "bot" else 30,
         "ProcessType": "Background",
-        "StandardOutPath": str(LOG),
-        "StandardErrorPath": str(LOG),
-        "EnvironmentVariables": {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
-                                 "PYTHONUNBUFFERED": "1"},
+        "StandardOutPath": str(s["log"]),
+        "StandardErrorPath": str(s["log"]),
+        "EnvironmentVariables": ENV,
     }
 
 
-def running_pid() -> int | None:
-    r = _launchctl("print", f"{_domain()}/{LABEL}")
+def running_pid(name: str = "bot") -> int | None:
+    r = _launchctl("print", f"{_domain()}/{SERVICES[name]['label']}")
     if r.returncode != 0:
         return None
     for line in r.stdout.splitlines():
@@ -63,51 +86,58 @@ def running_pid() -> int | None:
     return None
 
 
-def install(broker: str) -> None:
+def install(name: str = "bot", broker: str = "paper") -> None:
     if not (PROJECT_ROOT / ".venv/bin/python").exists():
         sys.exit("ไม่เจอ .venv/bin/python")
-    LOG.parent.mkdir(parents=True, exist_ok=True)
-    uninstall(quiet=True)
-    PLIST.parent.mkdir(parents=True, exist_ok=True)
-    PLIST.write_bytes(plistlib.dumps(plist(broker)))
-    _launchctl("bootstrap", _domain(), str(PLIST), check=True)
-    print(f"ติดตั้งแล้ว: {PLIST}\nbroker={broker} | log: {LOG}")
+    s = SERVICES[name]
+    s["log"].parent.mkdir(parents=True, exist_ok=True)
+    uninstall(name, quiet=True)
+    p = _plist_path(name)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(plistlib.dumps(plist(name, broker)))
+    _launchctl("bootstrap", _domain(), str(p), check=True)
+    extra = f"broker={broker}" if name == "bot" else f"http://localhost:{DASH_PORT}"
+    print(f"ติดตั้งแล้ว: {p}\n{extra} | log: {s['log']}")
 
 
-def uninstall(quiet: bool = False) -> None:
-    _launchctl("bootout", f"{_domain()}/{LABEL}")
-    if PLIST.exists():
-        PLIST.unlink()
+def uninstall(name: str = "bot", quiet: bool = False) -> None:
+    _launchctl("bootout", f"{_domain()}/{SERVICES[name]['label']}")
+    p = _plist_path(name)
+    if p.exists():
+        p.unlink()
         if not quiet:
-            print(f"เอาออกแล้ว: {PLIST}")
+            print(f"เอาออกแล้ว: {p}")
     elif not quiet:
-        print("ยังไม่ได้ติดตั้ง")
+        print(f"{name}: ยังไม่ได้ติดตั้ง")
 
 
-def status() -> None:
-    pid = running_pid()
-    print(f"{LABEL}: " + (f"รันอยู่ pid {pid}" if pid else ("ติดตั้งแล้วแต่ไม่ได้รัน" if PLIST.exists() else "ยังไม่ได้ติดตั้ง")))
-    if LOG.exists():
-        print(f"--- {LOG} (ท้าย 10 บรรทัด)")
-        print("\n".join(LOG.read_text(errors="replace").splitlines()[-10:]))
+def status(name: str = "bot") -> None:
+    s, pid = SERVICES[name], running_pid(name)
+    state = f"รันอยู่ pid {pid}" if pid else ("ติดตั้งแล้วแต่ไม่ได้รัน" if _plist_path(name).exists() else "ยังไม่ได้ติดตั้ง")
+    print(f"{s['label']}: {state}" + (f" → http://localhost:{DASH_PORT}" if name == "dashboard" and pid else ""))
+    if s["log"].exists():
+        print(f"--- {s['log']} (ท้าย 10 บรรทัด)")
+        print("\n".join(s["log"].read_text(errors="replace").splitlines()[-10:]))
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["install", "uninstall", "status", "restart"])
+    ap.add_argument("target", nargs="?", default="bot", choices=["bot", "dashboard", "all"])
     ap.add_argument("--broker", choices=["paper", "mt5"], default="paper")
     a = ap.parse_args()
     if sys.platform != "darwin":
         sys.exit("ใช้ได้เฉพาะ macOS (launchd)")
-    if a.cmd == "install":
-        install(a.broker)
-    elif a.cmd == "uninstall":
-        uninstall()
-    elif a.cmd == "restart":
-        r = _launchctl("kickstart", "-k", f"{_domain()}/{LABEL}")
-        print("รีสตาร์ทแล้ว" if r.returncode == 0 else f"รีสตาร์ทไม่ได้: {r.stderr.strip() or 'ยังไม่ได้ติดตั้ง'}")
-    else:
-        status()
+    for name in (list(SERVICES) if a.target == "all" else [a.target]):
+        if a.cmd == "install":
+            install(name, a.broker)
+        elif a.cmd == "uninstall":
+            uninstall(name)
+        elif a.cmd == "restart":
+            r = _launchctl("kickstart", "-k", f"{_domain()}/{SERVICES[name]['label']}")
+            print(f"{name}: " + ("รีสตาร์ทแล้ว" if r.returncode == 0 else f"รีสตาร์ทไม่ได้: {r.stderr.strip() or 'ยังไม่ได้ติดตั้ง'}"))
+        else:
+            status(name)
 
 
 if __name__ == "__main__":

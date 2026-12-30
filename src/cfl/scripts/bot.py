@@ -80,6 +80,7 @@ def main() -> None:
     ap.add_argument("--check", action="store_true")
     a = ap.parse_args()
     logging.basicConfig(level=logging.ERROR)
+    logging.getLogger("yfinance").setLevel(logging.CRITICAL)   # Yahoo ล่มเป็นพักๆ — บอทแจ้ง ⚠ เองเมื่อราคาเก่า
 
     from cfl.agent.bot import BotConfig, RuleBot
     from cfl.agent.tools import AgentConfig, Toolbox
@@ -124,7 +125,8 @@ def main() -> None:
         try:
             r = bot.run_once(now)
             if r["processed"]:
-                print(f"[{now.tz_convert(tb.fx.display_tz):%a %H:%M}] แท่งใหม่ {r['processed']}"
+                bars = ", ".join(f"{s} {t.tz_convert(tb.fx.display_tz):%H:%M}" for s, t in r.get("bars", {}).items())
+                print(f"[{now.tz_convert(tb.fx.display_tz):%a %H:%M}] แท่งใหม่ {bars}"
                       + (" | STOP file อยู่ — ไม่เปิดไม้ใหม่" if r["stopped"] else ""))
                 last_beat = now
             elif last_beat is None or now - last_beat > pd.Timedelta(hours=1):

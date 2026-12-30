@@ -36,6 +36,7 @@ class BotConfig:
     max_trades_per_day: int = 3
     poll_sec: int = 15
     data_max_age_min: int = 20
+    delayed_feed_min: int = 12        # Yahoo GC=F ช้ากว่าจริง ~10 นาที — รอให้แท่งครบก่อนตัดสินใจ
     stop_file: str = "data/agent/STOP"
     governor: dict = field(default_factory=dict)
 
@@ -71,15 +72,17 @@ class RuleStrategy:
         return self.expected[symbol]
 
 
-def closed_bars(df: pd.DataFrame, now: pd.Timestamp) -> pd.DataFrame:
-    """ตัดแท่งที่ยังไม่ปิด (MT5 CopyRates รวมแท่งปัจจุบันมาด้วย)"""
-    return df[df.index + BAR <= now]
+def closed_bars(df: pd.DataFrame, now: pd.Timestamp, delay: pd.Timedelta = pd.Timedelta(0)) -> pd.DataFrame:
+    """ตัดแท่งที่ยังไม่ปิด (MT5 CopyRates รวมแท่งปัจจุบันมาด้วย)
+    delay = ความช้าของแหล่งข้อมูล: แท่งนับว่า "ครบ" เมื่อข้อมูลเดินผ่านเวลาปิดแท่งแล้ว ไม่ใช่แค่นาฬิกาเดินผ่าน"""
+    return df[df.index + BAR + delay <= now]
 
 
 class RuleBot:
     def __init__(self, tb: Toolbox, cfg: BotConfig, say=print):
         self.tb, self.cfg, self.say = tb, cfg, say
         self.last_bar: dict[str, pd.Timestamp] = {}
+        self.delay: dict[str, pd.Timedelta] = {}             # ความช้าของแหล่งข้อมูลล่าสุดต่อคู่
         self._sel: dict | None = None
         self._warned = False
         self.custom = {it["name"]: RuleStrategy(it["name"], it["rule"], it.get("hypothesis", ""))
@@ -280,9 +283,9 @@ class RuleBot:
     def run_once(self, now: pd.Timestamp | None = None) -> dict:
         now = now or self.tb.m.now()
         due = sessions.fx_market_open(now) and any(
-            s not in self.last_bar or now >= self.last_bar[s] + 2 * BAR for s in self.cfg.symbols)
+            s not in self.last_bar or now >= self._next_due(s) for s in self.cfg.symbols)
         if not due and getattr(self.tb.broker, "kind", "") == "paper":
-            return {"processed": [], "stopped": False, "risk_pct": self.risk_now, "dd_pct": None}
+            return {"processed": [], "stopped": False, "risk_pct": self.risk_now, "dd_pct": None, "bars": {}}
         for p in self.tb._mark_all():
             self.say(f"  ■ ไม้ {p.symbol} {p.id} ปิดแล้ว ({p.close_reason}) {p.pnl_usd:+.2f}")
             rev = self.auto_review(p)
@@ -300,17 +303,19 @@ class RuleBot:
                 continue
             if not sessions.fx_market_open(now):
                 continue                                      # ตลาดปิด — ไม่ดึงราคา (ไม้ถูกปิดก่อนสุดสัปดาห์แล้ว)
-            if sym in self.last_bar and now < self.last_bar[sym] + 2 * BAR:
+            if sym in self.last_bar and now < self._next_due(sym):
                 continue                                      # แท่งถัดไปยังไม่ปิด — ไม่ต้องดึงราคา
             inst = self.tb.m.inst(sym)
             bars = self.tb.m.live(inst)
-            df = closed_bars(bars.df, now)
+            delay = self.feed_delay(bars.source)
+            self.delay[sym] = delay
+            df = closed_bars(bars.df, now, delay)
             if df.empty:
                 continue
             last = df.index[-1]
             if self.last_bar.get(sym) == last:
                 continue                                      # ยังไม่มีแท่งใหม่
-            age = now - (last + BAR)
+            age = now - (last + BAR + delay)
             if age > pd.Timedelta(minutes=self.cfg.data_max_age_min):
                 if self.last_bar.get(sym) != last:
                     self.say(f"  ⚠ {sym}: ราคาล่าสุดเก่า {age} (แหล่ง {bars.source}) — ไม่ตัดสินใจรอบนี้")
@@ -322,4 +327,11 @@ class RuleBot:
                 self.find_entry(sym, df, now)
             acted.append(sym)
         return {"processed": acted, "stopped": stopped, "risk_pct": self.risk_now,
-                "dd_pct": g.get("dd_pct")}
+                "dd_pct": g.get("dd_pct"), "bars": {s: self.last_bar[s] for s in acted}}
+
+    def feed_delay(self, source: str) -> pd.Timedelta:
+        """Yahoo (ทอง GC=F) เป็นข้อมูลล่าช้า ~10 นาที — MT5 สด"""
+        return pd.Timedelta(minutes=self.cfg.delayed_feed_min) if "yahoo" in (source or "") else pd.Timedelta(0)
+
+    def _next_due(self, sym: str) -> pd.Timestamp:
+        return self.last_bar[sym] + 2 * BAR + self.delay.get(sym, pd.Timedelta(0))

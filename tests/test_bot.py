@@ -432,3 +432,16 @@ def test_bot_rejects_bad_rule(tmp_path):
     tb, _, _ = make_bot(tmp_path)
     with pytest.raises(Exception):
         RuleBot(tb, BotConfig(strategies=[{"name": "x", "rule": {"long": "__import__('os')"}}]))
+
+
+def test_delayed_feed_waits_for_complete_bar(tmp_path, fake_strategy, monkeypatch):
+    """Yahoo ช้า ~10 นาที: ตอน 10:01 แท่ง 09:45 ยังมีข้อมูลไม่ครบ — ต้องไม่ตัดสินใจบนแท่งนั้น"""
+    tb, bot, df = make_bot(tmp_path)
+    monkeypatch.setattr(tb.m, "live", lambda i: Bars(df, "massive+yahoo", 0.0))
+    d = bot.feed_delay("massive+yahoo")
+    assert d == pd.Timedelta(minutes=12) and bot.feed_delay("mt5") == pd.Timedelta(0)
+    assert closed_bars(df, NOW, d).index[-1] == df.index[-3]       # 09:30 ครบแล้ว (ข้อมูลถึง ~09:51)
+    r = bot.run_once(NOW)
+    assert r["bars"]["XAUUSD"] == df.index[-3]
+    assert bot._next_due("XAUUSD") == df.index[-3] + pd.Timedelta(minutes=42)
+    assert not bot.run_once(NOW + pd.Timedelta(minutes=10))["processed"]   # 10:11 แท่ง 09:45 ยังไม่ครบ

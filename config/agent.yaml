@@ -65,6 +65,7 @@ bot:
   max_trades_per_day: 3
   poll_sec: 15
   data_max_age_min: 20    # ราคา M15 เก่ากว่านี้ = ไม่ตัดสินใจ
+  delayed_feed_min: 12    # Yahoo GC=F ช้า ~10 นาที → รอแท่งครบก่อนตัดสินใจ (MT5 สด = 0)
   stop_file: data/agent/STOP
   governor:               # ปรับความเสี่ยงตาม drawdown: ลดทันที เพิ่มกลับ ≤ 20%/วัน ไม่เกิน risk.max_risk_pct
     enabled: true

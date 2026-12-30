@@ -22,7 +22,7 @@ import yaml
 
 from cfl.backtest.metrics import expected_max_sharpe
 from cfl.config import PROJECT_ROOT
-from cfl.fx import advisor, data, engine, instruments, news, regime, research, sessions
+from cfl.fx import advisor, data, engine, instruments, news, regime, research, robustness, sessions
 from cfl.fx import profile as fx_profile
 from cfl.fx.instruments import FxConfig, Instrument
 from cfl.fx.strategies import STRATEGIES, atr, ema, rsi
@@ -234,7 +234,9 @@ TOOL_SPECS: list[dict] = [
      "description": "Backtest บน M15 history (Massive ~2 ปี) ด้วย engine เดียวกับ research "
                     "(เข้า open แท่งถัดไป, SL ก่อน TP, หัก spread). ส่ง strategy (key ในคลัง + params) "
                     "หรือ rule (ไอเดียใหม่ในภาษากฎ) อย่างใดอย่างหนึ่ง. ผลมีแยกครึ่งแรก/ครึ่งหลัง + ช่วงล่าสุด "
-                    "+ ตามชั่วโมง เพื่อดูว่าคงเส้นคงวาไหม และบอกเกณฑ์ t ที่ต้องผ่านตามจำนวนไอเดียที่ลองไปแล้ว",
+                    "+ ตามชั่วโมง เพื่อดูว่าคงเส้นคงวาไหม, บอกเกณฑ์ t ที่ต้องผ่านตามจำนวนไอเดียที่ลองไปแล้ว "
+                    "และ kill_tests (เข้าช้า 1–2 แท่ง, ต้นทุน×2, ตัดไม้กำไรสูงสุด 5%, sign-flip, ครึ่ง/ช่วงเวลา, "
+                    "ชั่วโมงเดียวกินกำไร, exit grid) + correlation รายวันกับกฎที่บอทใช้อยู่",
      "input_schema": _obj({
          "symbol": SYMBOL,
          "strategy": {"type": "string", "description": "key จาก tool strategies"},
@@ -630,6 +632,14 @@ class Toolbox:
                 {"entry_time": f"{r.entry_time.tz_convert(self.fx.display_tz):%Y-%m-%d %H:%M}",
                  "side": "buy" if r.side > 0 else "sell", "r": round(r.r, 2), "reason": r.reason}
                 for r in trades.tail(5).itertuples()]
+        kt = robustness.kill_tests(df, setup, inst.spread, trades)
+        res["kill_tests"] = {
+            "survives": kt["survives"], "passed": f"{kt['passed']}/{kt['total']}", "failed": kt.get("failed"),
+            "t_day": kt.get("t_day"), "note": kt.get("note"),
+            "tests": {t["test"]: [t["value"], t["ok"], t["need"], t.get("note", "")] for t in kt["tests"]}}
+        corr = self._corr_with_bot(df, trades, inst)
+        if corr:
+            res["daily_corr_with_bot_strategies"] = corr
         if pos:
             res["state_at_end_of_history"] = {"status": pos["status"],
                                               "side": "buy" if pos["side"] > 0 else "sell"}
@@ -648,12 +658,30 @@ class Toolbox:
             "t_stat_needed": round(float(t_need), 2),
             "passes": bool(res["all"]["n"] >= 50 and pd.notna(res["all"]["t_stat"])
                            and res["all"]["t_stat"] > t_need),
+            "survives_kill_tests": kt["survives"],
             "note": "ยิ่งลองหลายไอเดีย ยิ่งต้องการ t สูงขึ้น (กันเจอโชคดีจาก data mining); "
-                    "ผลเป็น in-sample ของ rule นี้ — ดูความคงเส้นคงวาครึ่งแรก/ครึ่งหลังประกอบ"}
+                    "ผลเป็น in-sample ของ rule นี้ — ต้องผ่านทั้งเกณฑ์ t และ kill_tests (เข้าช้า/ต้นทุน×2/"
+                    "ตัดไม้ฟลุก/สุ่มเครื่องหมาย/กระจุกตัว/exit รอบๆ) ถึงจะนับว่าน่าเชื่อ; "
+                    "correlation กับกลยุทธ์ที่บอทใช้อยู่ > 0.4 = ไอเดียซ้ำ ไม่ได้กระจายความเสี่ยง"}
         self.log("backtest", symbol=inst.symbol, tested=label if strategy else rule,
                  hypothesis=hypothesis, n=res["all"]["n"], exp_r=res["all"]["exp_r"],
                  t=res["all"]["t_stat"])
         return res
+
+    def _corr_with_bot(self, df: pd.DataFrame, trades: pd.DataFrame, inst: Instrument) -> dict:
+        """correlation ผลรายวันกับกฎที่บอทเทรดอยู่ (config bot.strategies ที่เป็นภาษากฎ)"""
+        out = {}
+        for it in (self.acfg.bot or {}).get("strategies") or []:
+            if not (isinstance(it, dict) and "rule" in it):
+                continue
+            try:
+                other, _ = engine.run(df, rules.build_setup(df, rules.Rule.from_dict(it["rule"])), inst.spread)
+            except rules.RuleError:
+                continue
+            c = robustness.daily_corr(trades, other)
+            if pd.notna(c):
+                out[it["name"]] = round(c, 2)
+        return out
 
     # ------------------------------------------------------------ sizing / account
     def _quote(self, inst: Instrument) -> tuple[float, float, str]:

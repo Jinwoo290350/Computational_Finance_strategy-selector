@@ -19,7 +19,7 @@ import pandas as pd
 
 from cfl.agent.governor import GovernorConfig, RiskGovernor, trading_day
 from cfl.agent.tools import Toolbox, ToolError, _clean
-from cfl.agent import rules
+from cfl.agent import local_strategies, rules
 from cfl.fx import data, engine, regime, research, selector, sessions
 from cfl.fx.strategies import STRATEGIES
 
@@ -38,6 +38,7 @@ class BotConfig:
     data_max_age_min: int = 20
     delayed_feed_min: int = 12        # Yahoo GC=F ช้ากว่าจริง ~10 นาที — รอให้แท่งครบก่อนตัดสินใจ
     stop_file: str = "data/agent/STOP"
+    local_strategies: str | None = None   # โฟลเดอร์กลยุทธ์ .py ในเครื่อง (gitignore) — เทรดเพิ่มจาก strategies
     governor: dict = field(default_factory=dict)
 
     @classmethod
@@ -46,7 +47,32 @@ class BotConfig:
         return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
 
 
-class RuleStrategy:
+class _Expected:
+    """ผล backtest บน history (in-sample ของกลยุทธ์นี้) ใช้เป็นค่าคาดหวังเทียบผลจริง"""
+    expected: dict[str, dict]
+
+    def expected_for(self, symbol: str, hist: pd.DataFrame, spread: float) -> dict:
+        if symbol not in self.expected:
+            tr, _ = engine.run(hist, self.setup(hist), spread)
+            st = engine.stats(tr)
+            self.expected[symbol] = {"exp_r": st["exp_r"], "n": st["n"], "t": st["t_stat"]}
+        return self.expected[symbol]
+
+
+class LocalStrategy(_Expected):
+    """ห่อกลยุทธ์จากไฟล์ในเครื่อง (local_strategies.py) ให้หน้าตาเหมือน RuleStrategy"""
+
+    def __init__(self, obj):
+        self.obj, self.key, self.label = obj, obj.key, obj.label
+        self.hypothesis = getattr(obj, "hypothesis", "")
+        self.rule = None
+        self.expected = {}
+
+    def setup(self, df: pd.DataFrame, **_):
+        return self.obj.setup(df)
+
+
+class RuleStrategy(_Expected):
     """กฎจากภาษากฎ (rules.py) ให้บอทใช้เหมือนกลยุทธ์ในคลัง — config: {name: ..., rule: {...}}"""
 
     def __init__(self, name: str, rule: dict, hypothesis: str = ""):
@@ -62,14 +88,6 @@ class RuleStrategy:
 
     def setup(self, df: pd.DataFrame, **_):
         return rules.build_setup(df, self._r)
-
-    def expected_for(self, symbol: str, hist: pd.DataFrame, spread: float) -> dict:
-        """ผล backtest บน history (in-sample ของกฎนี้) ใช้เป็นค่าคาดหวังเทียบผลจริง"""
-        if symbol not in self.expected:
-            tr, _ = engine.run(hist, self.setup(hist), spread)
-            st = engine.stats(tr)
-            self.expected[symbol] = {"exp_r": st["exp_r"], "n": st["n"], "t": st["t_stat"]}
-        return self.expected[symbol]
 
 
 def closed_bars(df: pd.DataFrame, now: pd.Timestamp, delay: pd.Timedelta = pd.Timedelta(0)) -> pd.DataFrame:
@@ -88,6 +106,13 @@ class RuleBot:
         self.custom = {it["name"]: RuleStrategy(it["name"], it["rule"], it.get("hypothesis", ""))
                        for it in (cfg.strategies if isinstance(cfg.strategies, list) else [])
                        if isinstance(it, dict) and "rule" in it}
+        self.local: list[str] = []
+        if cfg.local_strategies:
+            for obj in local_strategies.load(tb.acfg.path(cfg.local_strategies)):
+                if obj.key in self.custom or obj.key in STRATEGIES:
+                    raise ToolError(f"กลยุทธ์ในเครื่อง {obj.key} ชื่อซ้ำกับที่มีอยู่")
+                self.custom[obj.key] = LocalStrategy(obj)
+                self.local.append(obj.key)
         gc = GovernorConfig.from_dict(cfg.governor)
         self.gov = RiskGovernor(gc, cfg.risk_pct, tb.guard.r["max_risk_pct"], tb.acfg.path(gc.state_file))
         self.risk_now = self.gov.risk_pct if gc.enabled else cfg.risk_pct
@@ -136,7 +161,16 @@ class RuleBot:
         return self.custom.get(key) or STRATEGIES.get(key)
 
     def chosen(self, symbol: str) -> list[tuple[str, dict, str]]:
-        """[(key, params, เหตุผลที่เลือก)] เรียงตามคะแนน"""
+        """[(key, params, เหตุผลที่เลือก)] — ตาม config ก่อน แล้วต่อด้วยกลยุทธ์ในเครื่อง"""
+        out = self._chosen_cfg(symbol)
+        inst = self.tb.m.inst(symbol)
+        for key in self.local:
+            e = self.custom[key].expected_for(symbol, self.tb.m.hist(inst), inst.spread)
+            out.append((key, {}, f"กลยุทธ์ในเครื่อง — backtest {e['exp_r']:+.3f}R/ไม้ n={e['n']} t={e['t']:.2f} "
+                                 "(ยังไม่ผ่านเกณฑ์สถิติ = ทดสอบ forward)"))
+        return out
+
+    def _chosen_cfg(self, symbol: str) -> list[tuple[str, dict, str]]:
         if isinstance(self.cfg.strategies, list):
             out = []
             for item in self.cfg.strategies:
@@ -268,6 +302,8 @@ class RuleBot:
                     exp_r = self.custom[key].expected.get(symbol, {}).get("exp_r")
                     p.plan["rule"] = self.custom[key].rule
                     p.plan["expected_is_in_sample"] = True
+                    if key in self.local:
+                        p.plan["local_strategy"] = True
                 p.plan.update(bot=True, params=params, signal_bar=last.isoformat(),
                               entry_bar=(last + BAR).isoformat(), entry_quote=round(entry, d + 1),
                               risk_pct_used=self.risk_now, expected_r=exp_r,

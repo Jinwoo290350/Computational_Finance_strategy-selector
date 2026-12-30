@@ -21,3 +21,6 @@ notebooks/.ipynb_checkpoints/
 
 # os
 .DS_Store
+
+# กลยุทธ์ส่วนตัว / ยังไม่เปิดเผย — บอทโหลดจาก local/strategies/ (ไม่ขึ้น repo สาธารณะ)
+local/

@@ -445,3 +445,26 @@ def test_delayed_feed_waits_for_complete_bar(tmp_path, fake_strategy, monkeypatc
     assert r["bars"]["XAUUSD"] == df.index[-3]
     assert bot._next_due("XAUUSD") == df.index[-3] + pd.Timedelta(minutes=42)
     assert not bot.run_once(NOW + pd.Timedelta(minutes=10))["processed"]   # 10:11 แท่ง 09:45 ยังไม่ครบ
+
+
+def test_bot_trades_local_strategy_file(tmp_path):
+    """กลยุทธ์จากไฟล์ .py ในโฟลเดอร์ local (gitignore) เทรดคู่กับ config ได้ และไม่ถูกบันทึกเป็น rule"""
+    d = tmp_path / "local"
+    d.mkdir()
+    (d / "my_idea.py").write_text(
+        "import pandas as pd\n"
+        "from cfl.fx.engine import Setup\n"
+        "class S:\n"
+        "    key = 'loc_sig'; label = 'local test'\n"
+        "    def setup(self, df):\n"
+        "        s = pd.Series(0, index=df.index); s.iloc[-1] = -1\n"
+        "        return Setup(s, pd.Series(5.0, index=df.index), tp_r=2.0, max_bars=96)\n"
+        "STRATEGIES = [S()]\n")
+    (d / "_skip.py").write_text("raise RuntimeError('ไม่ควรถูกโหลด')\n")
+    tb, bot, _ = make_bot(tmp_path, local_strategies=str(d))
+    bot.cfg.strategies = []
+    assert bot.local == ["loc_sig"]
+    assert [k for k, _, _ in bot.chosen("XAUUSD")] == ["loc_sig"]
+    bot.run_once(NOW)
+    (p,) = tb.broker.open_positions()
+    assert p.strategy == "loc_sig" and p.side == -1 and p.plan["local_strategy"] and p.plan["rule"] is None

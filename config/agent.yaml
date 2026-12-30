@@ -59,6 +59,8 @@ bot:
         sl_atr: 1.5
         tp_r: 2.0
         max_bars: 24
+  # กลยุทธ์ .py ในเครื่อง (โฟลเดอร์ gitignore) — เทรดเพิ่มจาก strategies; ดู src/cfl/agent/local_strategies.py
+  local_strategies: local/strategies
   regime_filter: true     # ข้ามกลยุทธ์ที่ผล OOS ใน regime ปัจจุบันติดลบ (n ≥ min_regime_n)
   min_regime_n: 30
   risk_pct: 0.5

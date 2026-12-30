@@ -4,6 +4,7 @@ python -m cfl.scripts.bot --check            # เช็กการเชื่
 python -m cfl.scripts.bot                    # รันต่อเนื่อง (broker ตาม config/agent.yaml)
 python -m cfl.scripts.bot --broker paper     # รันกับบัญชี paper ในเครื่อง (ไม่ต้องมี MT5)
 python -m cfl.scripts.bot --once             # ตัดสินใจหนึ่งรอบแล้วจบ
+python -m cfl.scripts.bot_service install    # ให้ macOS รันบอทเองเบื้องหลัง (ไม่ผูกกับ terminal/session)
 
 หยุดเปิดไม้ใหม่ทันที (ยังดูแลไม้เดิม): touch data/agent/STOP   | ปิดบอท: Ctrl-C
 """
@@ -11,7 +12,9 @@ python -m cfl.scripts.bot --once             # ตัดสินใจหนึ
 from __future__ import annotations
 
 import argparse
+import fcntl
 import logging
+import signal
 import sys
 import time
 
@@ -73,6 +76,27 @@ def check_mt5(tb) -> bool:
     return ok and bars_ok
 
 
+def single_instance(path) -> object | None:
+    """กันบอทรันซ้อนสองตัว (จะเปิดไม้ซ้ำ) — คืน file handle ที่ต้องถือไว้ตลอด หรือ None ถ้ามีตัวอื่นรันอยู่"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(path, "a+")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fh.close()
+        return None
+    fh.seek(0)
+    fh.truncate()
+    import os
+    fh.write(str(os.getpid()))
+    fh.flush()
+    return fh
+
+
+def _sigterm(*_):
+    raise KeyboardInterrupt          # launchctl stop / kill → ปิดอย่างเรียบร้อย
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--broker", choices=["paper", "mt5"])
@@ -114,6 +138,11 @@ def main() -> None:
             print(f"  กลยุทธ์ที่จะใช้กับ {s}:", [(k, p, w) for k, p, w in bot.chosen(s)] or "ไม่มี (ไม่มีตัวไหนบวกทั้ง OOS และช่วงล่าสุด)")
         return
 
+    lock = single_instance(tb.acfg.path("data/agent/bot.lock"))
+    if lock is None:
+        print("มีบอทอีกตัวรันอยู่แล้ว (data/agent/bot.lock) — ไม่เริ่มซ้ำ")
+        return
+    signal.signal(signal.SIGTERM, _sigterm)
     bot = RuleBot(tb, bcfg)
     for s in bcfg.symbols:
         ch = bot.chosen(s)

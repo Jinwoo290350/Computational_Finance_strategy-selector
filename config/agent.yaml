@@ -9,7 +9,7 @@ show_thinking: true       # แสดงสรุปความคิดขอ�
 max_tool_rounds: 25       # กัน loop ไม่จบในหนึ่งคำสั่ง
 
 paper:
-  start_balance: 10000    # USD
+  start_balance: 100000   # USD — เดิม 10000; เพิ่ม 30 ธ.ค. 2026 ให้ 0.5%/ไม้ไม่โดนปัด lot 0.01 กิน (ดู journal kind=deposit)
   state_file: data/agent/paper.json
 
 journal_file: data/agent/journal.jsonl

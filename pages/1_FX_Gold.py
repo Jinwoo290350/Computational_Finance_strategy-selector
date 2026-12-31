@@ -112,7 +112,7 @@ fig.add_vline(x=nowh, line=dict(color="#d03b3b", width=2, dash="dot"),
               annotation_text=f"ตอนนี้ {loc:%H:%M}", annotation_position="top")
 fig.update_xaxes(range=[0, 24], dtick=2, title="เวลาไทย (ชั่วโมง)")
 fig.update_yaxes(categoryorder="array", categoryarray=[s.label for s in sessions.SESSIONS][::-1])
-st.plotly_chart(base_layout(fig, 230).update_layout(barmode="overlay", bargap=0.25), use_container_width=True)
+st.plotly_chart(base_layout(fig, 230).update_layout(barmode="overlay", bargap=0.25), width="stretch")
 
 ev = sessions.upcoming(now, TZ, hours=12)
 if ev:
@@ -167,7 +167,7 @@ with tab_now:
                                  "session ที่ดี": sessions.BY_KEY[s.best_session].label
                                  if s.best_session in sessions.BY_KEY else "-"})
                 if rows:
-                    st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True,
+                    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch",
                                  column_config={"OOS R/ไม้": st.column_config.NumberColumn(format="%+.2f"),
                                                 "ล่าสุด R/ไม้": st.column_config.NumberColumn(format="%+.2f"),
                                                 "lot": st.column_config.NumberColumn(format="%.2f")})
@@ -197,7 +197,7 @@ with tab_vol:
         heat.update_xaxes(title="ชั่วโมง (เวลาไทย)", type="category")
         heat.update_yaxes(autorange="reversed")
         st.markdown(f"**{sym}: ปกติแต่ละชั่วโมงวิ่งกี่ pips** (median 1 ปี, กรอบแดง = ตอนนี้)")
-        st.plotly_chart(base_layout(heat, 300), use_container_width=True)
+        st.plotly_chart(base_layout(heat, 300), width="stretch")
 
         hr = prof.loc[days].median()
         line = go.Figure()
@@ -210,7 +210,7 @@ with tab_vol:
         line.add_vline(x=loc.hour, line=dict(color="#d03b3b", width=2, dash="dot"), annotation_text="ตอนนี้")
         line.update_xaxes(title="ชั่วโมง (เวลาไทย)", dtick=1)
         line.update_yaxes(title="pips/ชม.")
-        st.plotly_chart(base_layout(line, 260), use_container_width=True)
+        st.plotly_chart(base_layout(line, 260), width="stretch")
         best = hr.sort_values(ascending=False).head(4).index
         st.markdown("ชั่วโมงที่วิ่งแรงสุด (ไทย): " + ", ".join(f"**{h:02d}:00**" for h in sorted(best)))
         with st.expander("ตารางตัวเลข"):
@@ -228,7 +228,7 @@ with tab_lb:
         show = t[["กลยุทธ์", "oos_n", "oos_win_rate", "oos_pf", "oos_exp_r", "oos_total_r", "oos_t_stat",
                   "oos_max_dd_r", "recent_n", "recent_exp_r", "recent_total_r", "session ที่ดี", "edge_ok",
                   "live_params"]]
-        st.dataframe(show, hide_index=True, use_container_width=True, column_config={
+        st.dataframe(show, hide_index=True, width="stretch", column_config={
             "oos_n": "ไม้ OOS", "oos_win_rate": st.column_config.NumberColumn("win%", format="percent"),
             "oos_pf": st.column_config.NumberColumn("PF", format="%.2f"),
             "oos_exp_r": st.column_config.NumberColumn("R/ไม้", format="%+.3f"),
@@ -261,7 +261,7 @@ with tab_lb:
             eq.update_yaxes(title="กำไรสะสม (R)")
             eq.update_layout(hovermode="x unified")
             st.markdown("**กำไรสะสม OOS (หน่วย R — 1R = เงินที่เสี่ยงต่อไม้)**")
-            st.plotly_chart(base_layout(eq, 380), use_container_width=True)
+            st.plotly_chart(base_layout(eq, 380), width="stretch")
 
             bs = []
             for r in t.itertuples():
@@ -282,7 +282,7 @@ with tab_lb:
                 bar.add_hline(y=0, line_color="#c3c2b7")
                 bar.update_yaxes(title="R/ไม้ เฉลี่ย")
                 st.markdown("**ผลแยกตาม session ที่เข้าไม้** — ใช้ดูว่าแต่ละกลยุทธ์ควรเล่นช่วงไหน")
-                st.plotly_chart(base_layout(bar, 320).update_layout(barmode="group"), use_container_width=True)
+                st.plotly_chart(base_layout(bar, 320).update_layout(barmode="group"), width="stretch")
 
 # ------------------------------------------------------------------ ข่าว
 with tab_news:
@@ -295,7 +295,7 @@ with tab_news:
         n["เวลาไทย"] = n["time"].dt.tz_convert(TZ).dt.strftime("%a %d %b %H:%M")
         n["ผ่านไปแล้ว"] = n["time"] < now
         st.dataframe(n[["เวลาไทย", "currency", "impact", "title", "forecast", "previous", "ผ่านไปแล้ว"]],
-                     hide_index=True, use_container_width=True)
+                     hide_index=True, width="stretch")
         st.caption(f"ระบบห้ามเข้า {cfg.advisor['news_block_before_min']} นาทีก่อน – "
                    f"{cfg.advisor['news_block_after_min']} นาทีหลังข่าว High ของสกุลในคู่นั้น · ที่มา: ForexFactory")
 

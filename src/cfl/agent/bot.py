@@ -37,6 +37,8 @@ class BotConfig:
     poll_sec: int = 15
     data_max_age_min: int = 20
     delayed_feed_min: int = 12        # Yahoo GC=F ช้ากว่าจริง ~10 นาที — รอให้แท่งครบก่อนตัดสินใจ
+    catchup_max_bars: int = 4         # แท่งมาเป็นก้อน (Yahoo กลางคืน): สัญญาณบนแท่งกลางก้อนที่ backtest ยังถืออยู่
+                                      # → ตามเข้าที่ราคาตอนนี้ด้วย SL/TP เดิม ถ้าช้าไม่เกินกี่แท่ง (0 = ไม่ตาม)
     stop_file: str = "data/agent/STOP"
     local_strategies: str | None = None   # โฟลเดอร์กลยุทธ์ .py ในเครื่อง (gitignore) — เทรดเพิ่มจาก strategies
     governor: dict = field(default_factory=dict)
@@ -231,20 +233,24 @@ class RuleBot:
         return sum(1 for p in self.tb.broker.positions
                    if p.plan.get("bot") and pd.Timestamp(p.open_time) >= t0)
 
-    def manage_exits(self, symbol: str, df: pd.DataFrame, now: pd.Timestamp) -> None:
+    def manage_exits(self, symbol: str, df: pd.DataFrame, now: pd.Timestamp,
+                     since: pd.Timestamp | None = None) -> None:
+        """since = แท่งล่าสุดที่เคยเห็นก่อนรอบนี้ — ตรวจกติกาออกทุกแท่งใหม่ (แท่งอาจมาพร้อมกันหลายแท่ง)"""
         for p in [q for q in self.tb.broker.open_positions() if q.symbol == symbol and q.plan.get("bot")]:
             st = self.strategy(p.strategy)
             if st is None:
                 continue
             setup = st.setup(df, **p.plan.get("params", {}))
-            last = df.index[-1]
-            held = int((df.index >= pd.Timestamp(p.plan.get("entry_bar", p.open_time))).sum())
+            t0 = pd.Timestamp(p.plan.get("entry_bar", p.open_time))
+            new = df.index[(df.index > since) if since is not None else (df.index == df.index[-1])]
+            new = new[new >= t0 - BAR]                       # ไม่นับแท่งก่อนสัญญาณของไม้นี้
+            held = int((df.index >= t0).sum())
             why = None
-            if setup.exit_mask is not None and bool(setup.exit_mask.reindex([last]).fillna(False).iloc[0]):
+            if setup.exit_mask is not None and len(new) and bool(setup.exit_mask.reindex(new).fillna(False).any()):
                 why = "session"
             elif held >= setup.max_bars:
                 why = "time"
-            elif setup.exit_on_reverse and int(setup.signal.reindex([last]).fillna(0).iloc[0]) == -p.side:
+            elif setup.exit_on_reverse and len(new) and bool((setup.signal.reindex(new).fillna(0) == -p.side).any()):
                 why = "reverse"
             if why:
                 res = json.loads(self.tb.call("close_paper_position",
@@ -255,17 +261,36 @@ class RuleBot:
                 if q is not None and not q.is_open:
                     self.auto_review(q)
 
-    def find_entry(self, symbol: str, df: pd.DataFrame, now: pd.Timestamp) -> None:
+    def find_entry(self, symbol: str, df: pd.DataFrame, now: pd.Timestamp,
+                   since: pd.Timestamp | None = None) -> None:
+        """แต่ละกลยุทธ์เข้าอิสระต่อกัน (ซ้อนคู่เดียวกันได้) แต่กลยุทธ์เดียวกันถือได้ทีละไม้ เหมือน backtest
+
+        since = แท่งล่าสุดที่เคยเห็นก่อนรอบนี้: ถ้าแท่งใหม่มาเป็นก้อนแล้วสัญญาณเกิดบนแท่งกลางก้อน
+        backtest จะเข้าไปแล้วและยังถืออยู่ → ตามเข้าที่ราคาตอนนี้ ใช้ SL/TP ระดับเดียวกับ backtest
+        """
         inst = self.tb.m.inst(symbol)
         last = df.index[-1]
-        taken = {(p.plan.get("strategy"), p.plan.get("signal_bar")) for p in self.tb.broker.positions
-                 if p.plan.get("bot")}
+        bot_pos = [p for p in self.tb.broker.positions if p.plan.get("bot")]
+        taken = {(p.plan.get("strategy"), p.plan.get("signal_bar")) for p in bot_pos}
+        holding = {p.plan.get("strategy") for p in bot_pos if p.is_open and p.symbol == symbol}
         for key, params, why_chosen in self.chosen(symbol):
+            if key in holding:
+                continue                                      # กลยุทธ์นี้ถือไม้คู่นี้อยู่แล้ว
             setup = self.strategy(key).setup(df, **params)
             _, state = engine.run(df, setup, inst.spread)
-            if not state or state["status"] != "signal" or pd.Timestamp(state["time"]) != last:
+            if not state:
                 continue
-            if (key, last.isoformat()) in taken:
+            late = None
+            if state["status"] == "signal" and pd.Timestamp(state["time"]) == last:
+                sig_bar = last
+            elif (state["status"] == "open" and since is not None and self.cfg.catchup_max_bars > 0
+                  and pd.Timestamp(state["time"]) - BAR > since
+                  and last - (pd.Timestamp(state["time"]) - BAR) <= self.cfg.catchup_max_bars * BAR):
+                sig_bar = pd.Timestamp(state["time"]) - BAR
+                late = state
+            else:
+                continue
+            if (key, sig_bar.isoformat()) in taken:
                 continue                                      # รีสตาร์ทกลางแท่ง — ไม่เข้าซ้ำ
             blk = self.regime_block(symbol, key, df, now)
             if blk:
@@ -278,15 +303,25 @@ class RuleBot:
             side = int(state["side"])
             mid, spr, _ = self.tb._quote(inst)
             entry = mid + side * spr / 2
-            dist = float(state["sl_dist"])
-            sl = entry - side * dist
-            tp = entry + side * float(state["tp_r"]) * dist
+            if late is None:
+                dist = float(state["sl_dist"])
+                sl = entry - side * dist
+                tp = entry + side * float(state["tp_r"]) * dist
+            else:                                             # ระดับ backtest (history) → ระดับราคาแหล่งสด
+                off = self.tb.m.live(inst).live_offset
+                sl = float(late["sl"]) + off
+                tp = float(late["tp"]) + off if late.get("tp") is not None else None
+                if (entry - sl) * side <= 0 or (tp is not None and (tp - entry) * side <= 0):
+                    self.say(f"  ⏭ {symbol} {key}: สัญญาณแท่ง {sig_bar.tz_convert(self.tb.fx.display_tz):%H:%M} "
+                             f"มาช้า ราคาเลย SL/TP ไปแล้ว — ไม่ตาม")
+                    continue
             d = inst.digits()
             args = {
                 "symbol": symbol, "side": "buy" if side > 0 else "sell",
-                "sl": round(sl, d), "tp": round(tp, d), "risk_pct": self.risk_now,
+                "sl": round(sl, d), "tp": round(tp, d) if tp is not None else None, "risk_pct": self.risk_now,
                 "strategy": key,
-                "reason": f"bot: สัญญาณ {self.strategy(key).label} แท่ง {last.tz_convert(self.tb.fx.display_tz):%H:%M}",
+                "reason": f"bot: สัญญาณ {self.strategy(key).label} แท่ง {sig_bar.tz_convert(self.tb.fx.display_tz):%H:%M}"
+                          + (f" (ตามเข้าช้า {int((last - sig_bar) / BAR)} แท่ง — แท่งมาเป็นก้อน)" if late else ""),
                 "bull_case": f"กฎ {key} {params} — {why_chosen}",
                 "bear_case": "ยังไม่ผ่านเกณฑ์สถิติ (edge_ok=false) — อาจเป็น noise; ไม้เดี่ยวมีความแปรปรวนสูง",
                 "invalidation": f"แตะ SL {sl:.{d}f} หรือกติกาปิดของกลยุทธ์ (max {setup.max_bars} แท่ง/session)",
@@ -304,8 +339,9 @@ class RuleBot:
                     p.plan["expected_is_in_sample"] = True
                     if key in self.local:
                         p.plan["local_strategy"] = True
-                p.plan.update(bot=True, params=params, signal_bar=last.isoformat(),
-                              entry_bar=(last + BAR).isoformat(), entry_quote=round(entry, d + 1),
+                p.plan.update(bot=True, params=params, signal_bar=sig_bar.isoformat(),
+                              entry_bar=(sig_bar + BAR).isoformat(), entry_quote=round(entry, d + 1),
+                              late_bars=int((last - sig_bar) / BAR) if late else 0,
                               risk_pct_used=self.risk_now, expected_r=exp_r,
                               regime=regime.current(df, now) or None)
                 self.tb.broker.save()
@@ -314,7 +350,6 @@ class RuleBot:
             else:
                 self.say(f"  ✗ {symbol} {key}: {status} {res.get('reasons') or res.get('error') or ''}")
             self.tb.log("bot", action="entry", symbol=symbol, strategy=key, result=_clean(res))
-            return                                            # คู่ละไม่เกิน 1 ไม้ต่อแท่ง
 
     def run_once(self, now: pd.Timestamp | None = None) -> dict:
         now = now or self.tb.m.now()
@@ -357,10 +392,13 @@ class RuleBot:
                     self.say(f"  ⚠ {sym}: ราคาล่าสุดเก่า {age} (แหล่ง {bars.source}) — ไม่ตัดสินใจรอบนี้")
                 self.last_bar[sym] = last
                 continue
+            prev = self.last_bar.get(sym)
             self.last_bar[sym] = last
-            self.manage_exits(sym, df, now)
+            if prev is not None and last - prev > BAR:
+                self.say(f"  ℹ {sym}: ได้ {int((last - prev) / BAR)} แท่งพร้อมกัน — ตรวจสัญญาณ/กติกาออกทุกแท่ง")
+            self.manage_exits(sym, df, now, since=prev)
             if not stopped:
-                self.find_entry(sym, df, now)
+                self.find_entry(sym, df, now, since=prev)
             acted.append(sym)
         return {"processed": acted, "stopped": stopped, "risk_pct": self.risk_now,
                 "dd_pct": g.get("dd_pct"), "bars": {s: self.last_bar[s] for s in acted}}

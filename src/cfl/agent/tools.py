@@ -952,8 +952,9 @@ class Toolbox:
             return {"status": "needs_confirmation", "card": card}
         if not ans:
             return {"status": "declined_by_user"}
-        self.broker.close_market(inst, p, mid, spr, self.m.now(), "manual")
-        self.log("closed", id=p.id, symbol=p.symbol, by="manual", pnl_usd=p.pnl_usd,
+        by = reason.split(":", 1)[1].strip() if reason.startswith("bot exit:") else "manual"   # session/time/reverse
+        self.broker.close_market(inst, p, mid, spr, self.m.now(), by)
+        self.log("closed", id=p.id, symbol=p.symbol, by=by, pnl_usd=p.pnl_usd,
                  r=p.r_at(p.exit), reason=reason)
         return {"status": "closed", "exit": p.exit, "pnl_usd": p.pnl_usd,
                 "r": round(p.r_at(p.exit), 2), "balance": self.broker.balance}

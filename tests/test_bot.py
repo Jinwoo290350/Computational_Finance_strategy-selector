@@ -192,17 +192,18 @@ def fake_strategy(monkeypatch):
     return st
 
 
-def make_bot(tmp_path, broker="paper", **bot):
+def make_bot(tmp_path, broker="paper", risk=None, **bot):
     fx = instruments.load()
     df = gold_bars()
     cfg = AgentConfig(paper={"start_balance": 10_000, "state_file": str(tmp_path / "p.json")},
-                      journal_file=str(tmp_path / "j.jsonl"), broker="paper",
+                      journal_file=str(tmp_path / "j.jsonl"), broker="paper", risk=risk or {},
                       critic={"enabled": False}, focus={"primary": ["XAUUSD"], "holdout": []})
     tb = Toolbox(cfg, fx, GoldMarket(fx, df), approve=lambda *a: True)
     if broker == "mt5":
         tb.broker = MT5Broker(tmp_path, tmp_path / "mt5.json", timeout_s=3)
     bot.setdefault("governor", {"state_file": str(tmp_path / "gov.json")})
-    bc = BotConfig(symbols=["XAUUSD"], strategies=["t_sig"], regime_filter=False,
+    bot.setdefault("strategies", ["t_sig"])
+    bc = BotConfig(symbols=["XAUUSD"], regime_filter=False,
                    stop_file=str(tmp_path / "STOP"), **bot)
     return tb, RuleBot(tb, bc, say=lambda *a: None), df
 
@@ -239,7 +240,7 @@ def test_bot_exits_by_strategy_rule(tmp_path, fake_strategy, monkeypatch):
     bot.last_bar.clear()
     bot.run_once(NOW)
     assert not tb.broker.open_positions()
-    assert tb.broker.positions[0].close_reason == "manual"
+    assert tb.broker.positions[0].close_reason == "session"
 
 
 def test_bot_daily_cap(tmp_path, fake_strategy):
@@ -468,3 +469,84 @@ def test_bot_trades_local_strategy_file(tmp_path):
     bot.run_once(NOW)
     (p,) = tb.broker.open_positions()
     assert p.strategy == "loc_sig" and p.side == -1 and p.plan["local_strategy"] and p.plan["rule"] is None
+
+
+# ------------------------------------------------------------------ ซ้อนกันได้ + แท่งมาเป็นก้อน
+def signal_at(df, ts, side=-1, exit_at=None):
+    sig = pd.Series(0, index=df.index)
+    if ts in sig.index:
+        sig[ts] = side
+    ex = pd.Series(False, index=df.index)
+    if exit_at is not None and exit_at in ex.index:
+        ex[exit_at] = True
+    return Setup(sig, pd.Series(5.0, index=df.index), tp_r=2.0, max_bars=96, exit_mask=ex)
+
+
+STACK = {"allow_same_symbol": True, "max_usd_direction_risk_pct": 1.5}
+
+
+def test_two_strategies_stack_on_same_bar_but_each_holds_one(tmp_path, monkeypatch):
+    monkeypatch.setitem(STRATEGIES, "s_a", NS(key="s_a", label="a", setup=lambda d, **p: last_bar_signal(d, side=-1)))
+    monkeypatch.setitem(STRATEGIES, "s_b", NS(key="s_b", label="b", setup=lambda d, **p: last_bar_signal(d, side=-1)))
+    tb, bot, df = make_bot(tmp_path, risk=STACK, strategies=["s_a", "s_b"])
+    bot.run_once(NOW)
+    assert sorted(p.strategy for p in tb.broker.open_positions()) == ["s_a", "s_b"]
+    # แท่งถัดไปมีสัญญาณใหม่อีก — แต่ละกลยุทธ์ถืออยู่แล้ว ต้องไม่เข้าเพิ่ม
+    tb.m.df = gold_bars(end=NOW + pd.Timedelta(minutes=15))
+    bot.run_once(NOW + pd.Timedelta(minutes=15))
+    assert len(tb.broker.open_positions()) == 2
+
+
+def test_same_symbol_still_blocked_when_guard_says_so(tmp_path, monkeypatch):
+    monkeypatch.setitem(STRATEGIES, "s_a", NS(key="s_a", label="a", setup=lambda d, **p: last_bar_signal(d, side=-1)))
+    monkeypatch.setitem(STRATEGIES, "s_b", NS(key="s_b", label="b", setup=lambda d, **p: last_bar_signal(d, side=-1)))
+    tb, bot, _ = make_bot(tmp_path, strategies=["s_a", "s_b"])          # ค่า default: allow_same_symbol false
+    bot.run_once(NOW)
+    assert [p.strategy for p in tb.broker.open_positions()] == ["s_a"]
+
+
+def _batched(tmp_path, monkeypatch, catchup=4, side=-1):
+    """แท่งมาพร้อมกัน 3 แท่ง: สัญญาณอยู่แท่งแรกของก้อน → backtest เข้าแท่งถัดไปแล้วยังถือ"""
+    tb, bot, df = make_bot(tmp_path, catchup_max_bars=catchup)
+    c = closed_bars(df, NOW)
+    sig_bar = c.index[-3]
+    monkeypatch.setitem(STRATEGIES, "t_sig", NS(key="t_sig", label="x",
+                                                setup=lambda d, **p: signal_at(d, sig_bar, side)))
+    bot.last_bar["XAUUSD"] = c.index[-4]                                # เห็นล่าสุดแค่แท่งก่อนก้อน
+    return tb, bot, c, sig_bar
+
+
+def test_signal_inside_batch_is_joined_late_with_backtest_levels(tmp_path, monkeypatch):
+    from cfl.fx import engine
+    tb, bot, c, sig_bar = _batched(tmp_path, monkeypatch)
+    inst = tb.m.inst("XAUUSD")
+    _, state = engine.run(c, signal_at(c, sig_bar), inst.spread)
+    assert state["status"] == "open"
+    bot.run_once(NOW)
+    (p,) = tb.broker.open_positions()
+    assert p.sl == pytest.approx(state["sl"], abs=0.01) and p.tp == pytest.approx(state["tp"], abs=0.01)
+    assert p.plan["signal_bar"] == sig_bar.isoformat() and p.plan["late_bars"] == 2
+    assert p.plan["entry_bar"] == (sig_bar + pd.Timedelta(minutes=15)).isoformat()
+    bot.last_bar.clear()
+    bot.last_bar["XAUUSD"] = c.index[-4]
+    bot.run_once(NOW)
+    assert len(tb.broker.positions) == 1                                # ไม่เข้าซ้ำ
+
+
+def test_batch_catchup_can_be_turned_off(tmp_path, monkeypatch):
+    tb, bot, *_ = _batched(tmp_path, monkeypatch, catchup=0)
+    bot.run_once(NOW)
+    assert not tb.broker.positions
+
+
+def test_exit_rule_on_bar_inside_batch_closes(tmp_path, fake_strategy, monkeypatch):
+    tb, bot, df = make_bot(tmp_path)
+    bot.run_once(NOW)
+    (p,) = tb.broker.open_positions()
+    later = gold_bars(end=NOW + pd.Timedelta(minutes=45))
+    tb.m.df = later
+    mid_bar = closed_bars(later, NOW + pd.Timedelta(minutes=45)).index[-2]   # กติกาออกบนแท่งกลางก้อน ไม่ใช่แท่งสุดท้าย
+    monkeypatch.setitem(STRATEGIES, "t_sig", NS(key="t_sig", label="x",
+                                                setup=lambda d, **k: signal_at(d, None, exit_at=mid_bar)))
+    bot.run_once(NOW + pd.Timedelta(minutes=45))
+    assert not tb.broker.open_positions() and tb.broker.positions[0].close_reason == "session"

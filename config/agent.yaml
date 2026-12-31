@@ -23,8 +23,8 @@ risk:
   min_rr: 1.0                   # TP ต้องอย่างน้อย 1R
   block_on_no_verdict: true     # advisor บอก "ไม่เล่น" → ปฏิเสธ (ต้องมี override_reason + คุณกดยืนยัน)
   require_approval: true        # ทุก order / ปิดไม้ ต้องกด y ใน terminal ก่อน
-  max_usd_direction_risk_pct: 1.0   # ความเสี่ยงรวมของไม้ที่เดิมพัน USD ทิศเดียวกัน (buy ทอง + buy EURUSD = short USD สองไม้)
-  allow_same_symbol: false      # ห้ามเปิดคู่เดียวกันซ้อน/สวน
+  max_usd_direction_risk_pct: 1.5   # ความเสี่ยงรวมของไม้ที่เดิมพัน USD ทิศเดียวกัน (buy ทอง + buy EURUSD = short USD สองไม้); 1.5 = 3 กลยุทธ์ทองซ้อนทิศเดียวกันได้
+  allow_same_symbol: true       # กลยุทธ์ต่างกันเข้าคู่เดียวกันได้ (ซ้อน/สวน) เหมือน backtest ที่แต่ละตัวเทรดอิสระ; กลยุทธ์เดียวกันยังทีละไม้ (บอทกันเอง)
 
 # critic อิสระ (แนว TradingAgents risk team): Claude อีกครั้งที่ไม่เห็นแชท ตรวจแผนก่อนถึงมือคุณ
 critic:
@@ -64,7 +64,7 @@ bot:
   regime_filter: true     # ข้ามกลยุทธ์ที่ผล OOS ใน regime ปัจจุบันติดลบ (n ≥ min_regime_n)
   min_regime_n: 30
   risk_pct: 0.5
-  max_trades_per_day: 3
+  max_trades_per_day: 6          # backtest 3 กลยุทธ์รวม: สูงสุด 4 ไม้/วัน (2 วันใน ~2 ปี) — 6 = ไม่ไปตัดไม้ที่ backtest นับ
   poll_sec: 15
   data_max_age_min: 20    # ราคา M15 เก่ากว่านี้ = ไม่ตัดสินใจ
   delayed_feed_min: 12    # Yahoo GC=F ช้า ~10 นาที → รอแท่งครบก่อนตัดสินใจ (MT5 สด = 0)

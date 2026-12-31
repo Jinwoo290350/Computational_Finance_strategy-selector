@@ -167,15 +167,24 @@ def load_mt5_quotes(cfg: FxConfig) -> dict[str, Quote]:
 
 
 # ---------------------------------------------------------------- yahoo (live fallback)
-def load_yahoo(inst: Instrument, period: str = "60d") -> pd.DataFrame | None:
+def load_yahoo(inst: Instrument, period: str = "60d", retries: int = 2,
+               retry_wait_s: float = 3.0) -> pd.DataFrame | None:
+    import time
+
     import yfinance as yf
 
-    try:
-        d = yf.download(inst.yahoo, period=period, interval="15m", progress=False,
-                        auto_adjust=False)
-    except Exception as e:  # noqa: BLE001 — network/Yahoo มีหลายทรง
-        log.warning("yahoo %s: %s", inst.yahoo, e)
-        return None
+    d = None
+    for attempt in range(retries + 1):            # Yahoo ล้มเป็นพักๆ → ลองใหม่ก่อนตกไปใช้ Massive (ถึงเมื่อวาน)
+        try:
+            d = yf.download(inst.yahoo, period=period, interval="15m", progress=False,
+                            auto_adjust=False)
+        except Exception as e:  # noqa: BLE001 — network/Yahoo มีหลายทรง
+            log.warning("yahoo %s (ครั้งที่ %d): %s", inst.yahoo, attempt + 1, e)
+            d = None
+        if d is not None and not d.empty:
+            break
+        if attempt < retries:
+            time.sleep(retry_wait_s)
     if d is None or d.empty:
         return None
     if isinstance(d.columns, pd.MultiIndex):
